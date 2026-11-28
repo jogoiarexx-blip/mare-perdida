@@ -119,3 +119,35 @@
 
 ### CP10.6a — campanha do Arquipélago Verde
 - M06 Primeira terra (ancorar perto da primeira ilha e investigar nascente) e M07 Sementes do futuro (conversar com Bento e recuperar estoque agrícola) conforme GDD. Pontos determinísticos em terra, marcadores procedurais, direção/distância na bússola, interação E/Ação e estoque atômico. Progressos persistidos no motor de missões; reconciliação de saves anteriores que concluíram M05. Validador inclui novos capítulos e contratos. Dois testes. Bento é NPC fixo e a nascente é ponto narrativo, ainda sem sistema de abastecimento de água; M08–M10, S011–020 e chefe B02 continuam pendentes. Teste manual ainda necessário.
+
+
+### MP-P2P-V6 — economia cooperativa completa
+- Baús compartilhados de 16 slots (`ChestStorage.ts`) com migração automática de `storedItems` legado, preservação de durabilidade de ferramentas, depósito/retirada total ou unitária, divisão/combinação de pilhas e organização.
+- Transferência direta de itens entre jogadores e troca de equipamentos no slot equipado/selecionado com validação de distância e espaço pelo anfitrião.
+- Fabricação cooperativa (`craftShared`) combinando mochila + baús compartilhados e suporte a bancadas (`purificador`/`churrasqueira`) no coop.
+- Protocolo autoritativo com `actionId` idempotente (`IdempotencyLedger`), controle de revisão (`revision` da mochila e `chestRevision` do baú), rejeição explícita com motivo (`reason`) e reenvio automático em `PresenceSession` após perda ou atraso de confirmação (até 3 tentativas).
+- Validação em `tests/p2p-economy-v6.test.ts` (6 testes), `typecheck`, `vitest` (40 arquivos, 116 testes) e `vite build`. Teste manual em dois navegadores/redes reais e persistência cooperativa em IndexedDB (MP-P2P-V7) seguem pendentes.
+
+
+### MP-P2P-V7 — salvamento cooperativo
+- Schema atualizado (`SAVE_SCHEMA_VERSION = 2`) em `SaveStore.ts` com `mode: 'solo' | 'coop'`, `coopPeers` (inventário e posição individuais), `bossState` (`SharkBoss.serialize/restore`), `discoveredChunks`, `depletedIslandResources`, `depletedDiveResources` e `quests`.
+- Separação completa entre slots solo (`slot_a`, `slot_b`, `checkpoint`) e cooperativos (`coop_slot_a`, `coop_slot_b`, `coop_checkpoint`), com backup rotativo A/B, checkpoint automático de missões, autosave a cada 90 s pelo anfitrião e fallback em cadeia (`coop_slot_a` -> `coop_slot_b` -> `coop_checkpoint`) contra corrupção.
+- Migração automática (`migrateSaveData`) de saves antigos `schemaVersion: 1` preservando compatibilidade integral em `loadLatestValid` e `parseImportJson`.
+- Menu de pausa do anfitrião em coop exibe botões para salvar manualmente e exportar JSON coop.
+- Validação em `tests/p2p-save-v7.test.ts` (3 testes), `typecheck`, `vitest` e `vite build`. Teste manual de reconexão e continuação em dois navegadores reais segue pendente.
+
+
+### MP-P2P-V8 — combate cooperativo
+- Protocolo e autoridade de combate em `CombatProtocol.ts` e `CombatAuthority.ts` com validação de alcance, equipamento (`lanca`, `isca`, `martelo_reparo`), durabilidade e intervalo mínimo (`500 ms` via `CombatCooldownTracker`).
+- Sincronização e interpolação suave de `SharkBoss`, `IslandFauna` (caranguejos/javalis + bolsas de loot sem duplicação) e `DivePredators` (tubarão de recife, moreia, água-viva) a 10 Hz em `PresenceSession.ts`.
+- Escala de HP de chefe conforme número de jogadores (`1 + 0.55 * (n - 1)`), sem alterar vida atual retroativamente ao desconectar.
+- Sistema de incapacitação (`hostDowned` / `guestDowned`) com janela de `60 s` e resgate cooperativo via `[E/Ação]`.
+- Validação em `tests/p2p-combat-v8.test.ts` (4 testes), `typecheck`, `vitest` (42 arquivos, 123 testes) e `vite build`. Teste manual em dois navegadores reais segue pendente.
+
+
+### MP-P2P-V9 — exploração cooperativa
+- Protocolo e autoridade em `ExploreProtocol.ts` e `ExploreAuthority.ts` para coleta terrestre (`harvestIsland`), coleta submarina e naufrágios (`collectDive`), POIs compartilhados (`lootPoi`) e marcadores individuais (`setMarker`), com idempotência por `actionId`.
+- Exploração simultânea em locais diferentes: `ChunkManager.harvestResourceById` e `DiveWorld.inspectNodeAt` resolvem nós determinísticos pelo ID mesmo quando o anfitrião está em outro setor, sincronizando `depletedIsland`, `depletedDive`, `lootedPois` e `discoveredChunks`.
+- Bússola em coop exibe distância e rumo cardinal do companheiro; `minimapSvg` renderiza posição do parceiro (`#61e8ff`) e marcadores individuais (`KeyP` / `#ffd166` e `#7ef29a`).
+- Missões cooperativas (`QuestEngine`) sincronizadas com o convidado, liberando a aba `Diário` (`KeyJ`) no coop.
+- Validação em `tests/p2p-explore-v9.test.ts` (3 testes), `typecheck`, `vitest` (43 arquivos, 126 testes) e `vite build`. Teste manual em dois navegadores reais segue pendente.

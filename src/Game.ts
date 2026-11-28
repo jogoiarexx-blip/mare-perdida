@@ -8,13 +8,36 @@ import { RenderOrigin } from './world/RenderOrigin';
 import { IslandFauna } from './ai/IslandFauna';
 import { ITEMS } from './data/items';
 import { RECIPES, type RecipeDef, type StructureKind } from './data/recipes';
-import { Inventory } from './player/Inventory';
+import { Inventory, type InventorySlot } from './player/Inventory';
 import { SurvivalSystem, type Difficulty } from './player/Survival';
 import { PlayerController } from './player/Controller';
 import { HeldTools } from './player/HeldTools';
 import {PresenceSession} from './net/PresenceSession';
 import {COOP_FOUNDATIONS,COOP_MODULES} from './net/RaftProtocol';
-import {buildShared,collectShared,craftShared} from './net/EconomyAuthority';
+import {
+  buildShared,
+  collectShared,
+  craftShared,
+  executeChestAction,
+  IdempotencyLedger,
+  swapPartnerSlot,
+  transferToPartner,
+} from './net/EconomyAuthority';
+import {
+  CombatCooldownTracker,
+  executeCombatAction,
+  REVIVE_RANGE,
+  REVIVE_WINDOW_SEC,
+} from './net/CombatAuthority';
+import type { CombatState } from './net/CombatProtocol';
+import { executeExploreAction } from './net/ExploreAuthority';
+import type { MapMarker } from './net/ExploreProtocol';
+import {
+  applyChestView,
+  openChestInventory,
+  serializeChestView,
+  type ChestView,
+} from './raft/ChestStorage';
 import type {EconomyAction} from './net/EconomyProtocol';
 import type {PeerLink} from './net/PeerLink';
 import { HookController } from './player/HookAndTools';
@@ -108,6 +131,18 @@ export class Game {
   private peerSynced=false;
   private peerInventoryReady=false;
   private guestInventory:Inventory|null=null;
+  private activeChestId: string | null = null;
+  private useChestsForCraft = true;
+  private partnerEquippedSlot: InventorySlot | null = null;
+  private peerLedger = new IdempotencyLedger();
+  private combatCooldowns = new CombatCooldownTracker();
+  private hostDowned = false;
+  private hostDownedTimer = 0;
+  private guestHp = 100;
+  private guestDowned = false;
+  private guestDownedTimer = 0;
+  private lastCombatState: CombatState | null = null;
+  private mapMarkers = new Map<'host' | 'guest', MapMarker>();
 
   // Flags persistentes de mundo
   private wreckLooted = false;
@@ -300,7 +335,7 @@ export class Game {
 
       if (this.modals.isOpen()) return;
       this.keys.add(e.code);
-      if(this.peerSession&&!['KeyV','F3','KeyM','KeyE','KeyH','KeyB','KeyF','KeyR','KeyI',...(this.peerSession.host?['KeyX','KeyO','KeyT','KeyG']:[])].includes(e.code)&&!/^Digit[1-8]$/.test(e.code))return;
+      if(this.peerSession&&!['KeyV','F3','KeyM','KeyP','KeyJ','KeyE','KeyH','KeyB','KeyF','KeyR','KeyI',...(this.peerSession.host?['KeyX','KeyO','KeyT','KeyG']:[])].includes(e.code)&&!/^Digit[1-8]$/.test(e.code))return;
 
       if(e.code==='F3'&&!e.repeat){e.preventDefault();this.hud.togglePerformance();}
       else if(e.code==='KeyO'&&!e.repeat){this.toggleRowing();}
@@ -309,6 +344,17 @@ export class Game {
       else if(e.code==='KeyK'&&!e.repeat){this.toggleMotor();}
       else if(e.code==='KeyG'&&!e.repeat){this.toggleEquipment('farol_nav');}
       else if (e.code === 'KeyM'&&!e.repeat) {this.hud.toggleMinimap();}
+      else if (e.code === 'KeyP' && !e.repeat) {
+        const owner: 'host' | 'guest' = this.peerSession && !this.peerSession.host ? 'guest' : 'host';
+        const mx = Math.round(this.player.position.x * 10) / 10;
+        const mz = Math.round(this.player.position.z * 10) / 10;
+        if (this.peerSession && !this.peerSession.host) {
+          this.peerSession.requestExplore({ kind: 'setMarker', x: mx, z: mz });
+        } else {
+          this.mapMarkers.set(owner, { owner, x: mx, z: mz });
+        }
+        this.hud.pushToast('Marcador fixado no mapa!', 'info');
+      }
       else if (e.code === 'KeyE'&&!e.repeat) {
         if (!this.hud.advanceDialogue()) this.handleInteract();
       } else if (e.code === 'KeyF') {
@@ -411,7 +457,7 @@ export class Game {
         this.startNewWorld(diff);
         this.startPlay();
       },
-      onPeerPlay:link=>this.startPeerTest(link),
+      onPeerPlay:link=>{ void this.startPeerTest(link); },
       onImportJson: (raw) => {
         const res = this.store.parseImportJson(raw);
         if (!res.ok) {
@@ -426,25 +472,54 @@ export class Game {
     });
   }
 
-  private startPeerTest(link:PeerLink):void{
+  private async startPeerTest(link:PeerLink):Promise<void>{
     if(!link.presenceReady||link.sharedSeed===null)return;
-    // Sessão temporária isolada: os saves solo permanecem intactos.
+    // Sessão cooperativa usa slots dedicados (coop_slot_a/b/checkpoint), isolados dos saves solo.
     this.peerSession=new PresenceSession(link,this.scene);
-    this.startNewWorld('historia',link.sharedSeed);
     this.peerSynced=link.role==='host';
-    this.raftGrid.maxFoundations=COOP_FOUNDATIONS;
-    if(link.role==='host'){
-      // Materiais exclusivamente de teste. A âncora ainda exige fabricação.
-      for(const [id,count] of [['madeira',80],['plastico',40],['sucata',20],['corda',20],['tecido',20],['folha',20],['minerio_marinho',10]] as const)this.inventory.addItem(id,count);
-    }
     this.peerInventoryReady=link.role==='host';
-    this.guestInventory=link.role==='host'?this.inventory.clone():null;
+    if(link.role==='host'){
+      const savedCoop = await this.store.loadLatestValid('coop');
+      if (savedCoop) {
+        this.restoreFromSave(savedCoop.data);
+        this.raftGrid.maxFoundations = COOP_FOUNDATIONS;
+        const guestSaved = savedCoop.data.coopPeers?.guest_1;
+        this.guestInventory = guestSaved ? Inventory.deserialize(guestSaved.inventory) : new Inventory(20);
+        this.saveStatus = savedCoop.recoveredFromCorruption ? 'Coop recuperado (backup)' : 'Coop carregado';
+        this.hud.pushToast(
+          savedCoop.recoveredFromCorruption
+            ? 'Save coop corrompido recuperado do backup!'
+            : 'Mundo cooperativo retomado!',
+          savedCoop.recoveredFromCorruption ? 'warn' : 'success'
+        );
+      } else {
+        this.startNewWorld('historia',link.sharedSeed);
+        this.raftGrid.maxFoundations=COOP_FOUNDATIONS;
+        for(const [id,count] of [['madeira',80],['plastico',40],['sucata',20],['corda',20],['tecido',20],['folha',20],['minerio_marinho',10]] as const)this.inventory.addItem(id,count);
+        this.guestInventory=this.inventory.clone();
+        this.saveStatus='Coop · pronto para salvar';
+        void this.saveWorld('rotating');
+        this.hud.pushToast('P2P V7: novo mundo cooperativo iniciado com salvamento A/B.', 'info');
+      }
+    } else {
+      this.startNewWorld('historia',link.sharedSeed);
+      this.raftGrid.maxFoundations=COOP_FOUNDATIONS;
+      this.guestInventory=null;
+      this.saveStatus='Coop · gerido pelo anfitrião';
+      this.hud.pushToast('P2P V7: conectado ao anfitrião.', 'info');
+    }
     this.player.position.set(link.role==='host'?.15:1.05,.65,.45);
     this.player.velocity.set(0,0,0);
-    this.shark.mesh.visible=false;this.shark.warningRing.visible=false;
-    this.saveStatus='Teste P2P · sem gravação';
+    this.hostDowned = false;
+    this.hostDownedTimer = 0;
+    this.guestHp = 100;
+    this.guestDowned = false;
+    this.guestDownedTimer = 0;
+    this.lastCombatState = null;
+    this.shark.setPlayerCount(2);
+    this.shark.mesh.visible = true;
+    this.shark.warningRing.visible = false;
     this.startPlay();
-    this.hud.pushToast('P2P V5: ambos coletam e constroem. Mochilas individuais; sessão sem gravação.','info');
   }
 
   private startNewWorld(difficulty: Difficulty,sharedSeed?:number): void {
@@ -504,6 +579,7 @@ export class Game {
     this.wreckLooted = data.worldFlags.wreckLooted;
     this.buoyInspected = data.worldFlags.buoyInspected;
     this.sharkRepelledCount = data.worldFlags.sharkRepelledCount;
+    this.shark.restore(data.bossState);
     this.waterFx.reset();
     this.player.position.set(data.playerPosition.x, data.playerPosition.y, data.playerPosition.z);
     this.chunks.reset(this.seed,this.options.quality==='baixo',data.depletedIslandResources??[]);
@@ -529,20 +605,75 @@ export class Game {
     if (!this.started) return;
 
     this.chunks.update(this.player.position.x,this.player.position.z);
+    this.dive.update(this.player.position.x,this.player.position.z,this.player.inWater);
     this.discovery.visit(this.player.position.x,this.player.position.z);
     const m06=this.quests.states.get('M06');
     if(m06?.status==='ACTIVE'&&!m06.progress.m06_anchor&&anchoredNearGreenIsland(this.seed,this.raftRenderer.x,this.raftRenderer.z,this.raftGrid.isAnchorDropped()))this.bus.emit('landmarkReached',{landmarkId:'green_anchor'});
     this.greenCampaign.update(this.seed,this.player.position.x,this.player.position.z,this.greenTarget());
     const peer=this.peerSession;
     if(peer&&!peer.host){
-      const snapshot=peer.takeGrid();if(snapshot){this.raftGrid.restore(snapshot.grid);this.raftRenderer.syncWithGrid(this.raftGrid);}
+      const snapshot=peer.takeGrid();
+      if(snapshot){
+        const prevChests = new Map<string, ChestView>();
+        for (const m of this.raftGrid.modules.values()) {
+          if (m.kind === 'bau') prevChests.set(m.id, serializeChestView(m));
+        }
+        this.raftGrid.restore(snapshot.grid);
+        for (const cv of prevChests.values()) applyChestView(this.raftGrid, cv);
+        this.raftRenderer.syncWithGrid(this.raftGrid);
+      }
+      const retryMsg = peer.pollEconomyRetry();
+      if (retryMsg) this.hud.pushToast(retryMsg, 'warn');
       const wasBusy=peer.economyBusy;
       const economy=peer.takeEconomy();if(economy){
-        if(wasBusy&&!peer.economyBusy){this.hud.pushToast(economy.ok?'Ação confirmada pelo anfitrião.':'Ação recusada: recurso, distância ou estoque inválido.',economy.ok?'success':'warn');}
-        const changed=!this.peerInventoryReady||economy.inventory.revision!==this.inventory.revision;
+        if(wasBusy&&!peer.economyBusy){this.hud.pushToast(economy.ok?'Ação confirmada pelo anfitrião.':(economy.reason??'Ação recusada: recurso, distância ou estoque inválido.'),economy.ok?'success':'warn');}
+        let chestChanged = false;
+        if (economy.chests) {
+          for (const cv of economy.chests) {
+            if (applyChestView(this.raftGrid, cv)) chestChanged = true;
+          }
+        }
+        this.partnerEquippedSlot = economy.partnerSlot ?? null;
+        const changed=!this.peerInventoryReady||economy.inventory.revision!==this.inventory.revision||chestChanged;
         if(changed){const selected=this.inventory.selectedHotbar;this.inventory=Inventory.deserialize(economy.inventory);this.inventory.selectHotbar(selected);this.modals.refreshIfOpen(this.buildPanelContext());}
         this.peerInventoryReady=true;
         this.sector.applyFloatViews(economy.floats,this.clock.elapsedSeconds,this.weather.stormFactor);
+      }
+      const combat = peer.takeCombatState();
+      if (combat) {
+        this.lastCombatState = combat;
+        this.hostDowned = combat.hostDowned;
+        this.guestDowned = combat.guestDowned;
+        this.survival.health = combat.guestHp;
+        if (!combat.ok && combat.reason) {
+          this.hud.pushToast(combat.reason, 'warn');
+        }
+      }
+      if (this.lastCombatState) {
+        this.shark.applyNetworkSnapshot(this.lastCombatState.shark, dt, this.clock.elapsedSeconds);
+        this.fauna.applyNetworkSnapshot(this.lastCombatState.fauna, dt);
+        this.predators.applyNetworkSnapshot(
+          this.lastCombatState.predators,
+          dt,
+          this.options.quality === 'baixo'
+        );
+      }
+      const explore = peer.takeExploreState();
+      if (explore) {
+        this.discovery.reset(explore.discoveredChunks);
+        this.chunks.applyNetworkDepleted(explore.depletedIsland);
+        this.dive.applyNetworkUsed(explore.depletedDive);
+        for (const poi of this.sector.pois) {
+          if (explore.lootedPois.includes(poi.id)) poi.looted = true;
+        }
+        this.wreckLooted = explore.lootedPois.includes('destrocos_radio');
+        this.buoyInspected = explore.lootedPois.includes('boia_vermelha');
+        this.mapMarkers.clear();
+        for (const m of explore.markers) this.mapMarkers.set(m.owner, m);
+        this.quests.restore(explore.quests);
+        if (!explore.ok && explore.reason) {
+          this.hud.pushToast(explore.reason, 'warn');
+        }
       }
     }
     this.clock.advance(dt);
@@ -645,20 +776,74 @@ export class Game {
         this.sector.update(dt,this.raftRenderer.x,this.raftRenderer.z,this.clock.elapsedSeconds,this.weather.stormFactor,this.player.position.x,this.player.position.z);
         const guest=this.guestInventory;
         if(guest){for(const request of peer.takeRequests()){
+          const cached = request.actionId ? this.peerLedger.get(request.actionId) : undefined;
+          if (cached) {
+            peer.acknowledge(request.seq, cached.ok, cached.reason, request.actionId);
+            continue;
+          }
           const remote=peer.remotePose,c=request.command;
           let ok=false;
-          if(remote&&request.revision===guest.revision){
-            if(c.action==='collect'&&remote.y>-1.5&&remote.y<3)ok=collectShared(this.sector,guest,c.id,remote.x,remote.z);
-            else if(c.action==='build'&&!remote.wet){const local=this.raftRenderer.worldToLocalXZ(remote.x,remote.z,this.localQuery);if(Math.abs(remote.y-this.raftRenderer.root.position.y)<4)ok=buildShared(this.raftGrid,guest,c,local.x,local.y);if(ok)this.raftRenderer.syncWithGrid(this.raftGrid);}
-            else if(c.action==='craft')ok=craftShared(guest,c.recipe);
-            else if(c.action==='move')ok=guest.moveSlot(c.from,c.to);
-            else if(c.action==='split')ok=guest.splitSlot(c.index);
-            else if(c.action==='sort'){guest.organizeBackpack();ok=true;}
+          let reason: string | undefined;
+          let hostChanged = false;
+          if(!remote){
+            reason = 'Posição do jogador indisponível.';
+          } else if(request.revision!==guest.revision){
+            reason = 'Inventário desatualizado. Sincronizando...';
+          } else {
+            if(c.action==='collect'&&remote.y>-1.5&&remote.y<3){
+              ok=collectShared(this.sector,guest,c.id,remote.x,remote.z);
+              if(!ok) reason='Detrito já coletado ou mochila cheia.';
+            } else if(c.action==='build'&&!remote.wet){
+              const local=this.raftRenderer.worldToLocalXZ(remote.x,remote.z,this.localQuery);
+              if(Math.abs(remote.y-this.raftRenderer.root.position.y)<4)ok=buildShared(this.raftGrid,guest,c,local.x,local.y);
+              if(ok)this.raftRenderer.syncWithGrid(this.raftGrid);
+              else reason='Construção inválida ou recursos insuficientes.';
+            } else if(c.action==='craft'){
+              ok=craftShared(guest,c.recipe,this.raftGrid,Boolean(c.useChests));
+              if(!ok) reason='Recursos, bancada ou espaço insuficientes.';
+            } else if(c.action==='move'){
+              ok=guest.moveSlot(c.from,c.to);
+            } else if(c.action==='split'){
+              ok=guest.splitSlot(c.index);
+            } else if(c.action==='sort'){
+              guest.organizeBackpack();ok=true;
+            } else if(c.action==='chestDeposit'||c.action==='chestWithdraw'||c.action==='chestMove'||c.action==='chestSplit'||c.action==='chestSort'){
+              const local=this.raftRenderer.worldToLocalXZ(remote.x,remote.z,this.localQuery);
+              const res=executeChestAction(this.raftGrid,guest,c,local.x,local.y);
+              ok=res.ok;reason=res.reason;
+              if(ok) hostChanged=true;
+            } else if(c.action==='givePartner'){
+              const dist=Math.hypot(remote.x-this.player.position.x,remote.z-this.player.position.z);
+              const res=transferToPartner(guest,this.inventory,c.fromSlot,c.amount,dist);
+              ok=res.ok;reason=res.reason;
+              if(ok){hostChanged=true;this.hud.pushToast('Parceiro enviou um item para sua mochila.','info');}
+            } else if(c.action==='swapEquipment'){
+              const dist=Math.hypot(remote.x-this.player.position.x,remote.z-this.player.position.z);
+              const res=swapPartnerSlot(guest,c.mySlot,this.inventory,c.partnerSlot,dist);
+              ok=res.ok;reason=res.reason;
+              if(ok){hostChanged=true;this.hud.pushToast('Equipamento trocado com o parceiro.','info');}
+            }
           }
-          peer.acknowledge(request.seq,ok);
+          if (request.actionId) this.peerLedger.record(request.actionId, { ok, reason });
+          if (hostChanged) {
+            this.modals.refreshIfOpen(this.buildPanelContext());
+            this.updateHud();
+          }
+          peer.acknowledge(request.seq,ok,reason,request.actionId);
         }
-        peer.broadcastEconomy(dt,guest,this.sector.floatViews());}
+        const chestViews: ChestView[] = [];
+        for (const m of this.raftGrid.modules.values()) {
+          if (m.kind === 'bau') chestViews.push(serializeChestView(m));
+        }
+        peer.broadcastEconomy(dt,guest,this.sector.floatViews(),chestViews,this.inventory.getSelectedSlot());}
         peer.broadcast(dt,this.raftGrid,this.raftRenderer,this.clock);
+        this.runCoopCombatHost(dt, peer);
+        this.runCoopExploreHost(dt, peer);
+        this.autosaveTimer += dt;
+        if (this.autosaveTimer >= 90) {
+          this.autosaveTimer = 0;
+          void this.saveWorld('rotating');
+        }
       }
       return;
     }
@@ -871,7 +1056,67 @@ export class Game {
       return;
     }
 
-    if(this.peerSession)return;
+    if (this.peerSession) {
+      const downed = this.peerSession.host ? this.hostDowned : this.guestDowned;
+      if (downed) {
+        this.hud.pushToast('Você está incapacitado. Aguarde resgate!', 'warn');
+        return;
+      }
+      const slot = this.inventory.getSelectedSlot();
+      const itemId = slot?.itemId;
+      this.heldTools.trigger(itemId);
+      if (itemId === 'remo') { this.toggleRowing(); return; }
+      if (itemId === 'isca') {
+        const dir = new THREE.Vector3();
+        this.camera.getWorldDirection(dir);
+        const dropPos = this.player.position.clone().addScaledVector(dir, 6);
+        if (!this.peerSession.host) {
+          this.peerSession.requestCombat({ kind: 'bait', x: dropPos.x, y: dropPos.y, z: dropPos.z });
+          return;
+        }
+        const res = executeCombatAction(this.buildCombatWorld(), this.hostCombatActor(), { kind: 'bait', x: dropPos.x, y: dropPos.y, z: dropPos.z });
+        if (!res.ok && res.reason) this.hud.pushToast(res.reason, 'warn');
+        else this.sfx.playSplash();
+        return;
+      }
+      if (itemId === 'lanca') {
+        const target: 'predator' | 'fauna' | 'shark' =
+          this.player.underwater && this.predators.warning(this.player.position)
+            ? 'predator'
+            : this.fauna.nearestThreat(this.player.position, 3.2)
+              ? 'fauna'
+              : 'shark';
+        if (!this.peerSession.host) {
+          this.peerSession.requestCombat({ kind: 'strike', target });
+          return;
+        }
+        const res = executeCombatAction(this.buildCombatWorld(), this.hostCombatActor(), { kind: 'strike', target });
+        if (!res.ok && res.reason) this.hud.pushToast(res.reason, 'info');
+        else {
+          this.sfx.playBuild();
+          if (target === 'shark') this.hud.pushToast(`Mandíbula Branca: ${this.shark.hp}/${this.shark.maxHp} HP`, 'info');
+        }
+        return;
+      }
+      if (itemId === 'martelo_reparo') {
+        const cell = this.findNearestDamagedFoundation(3.5);
+        if (!cell) { this.hud.pushToast('Nenhuma fundação danificada ao alcance.', 'info'); return; }
+        if (!this.peerSession.host) {
+          this.peerSession.requestCombat({ kind: 'repair', gx: cell.gx, gz: cell.gz });
+          return;
+        }
+        const res = executeCombatAction(this.buildCombatWorld(), this.hostCombatActor(), { kind: 'repair', gx: cell.gx, gz: cell.gz });
+        if (res.ok) {
+          this.raftRenderer.syncWithGrid(this.raftGrid);
+          this.sfx.playBuild();
+          this.hud.pushToast('Fundação reparada!', 'success');
+        } else if (res.reason) {
+          this.hud.pushToast(res.reason, 'warn');
+        }
+        return;
+      }
+      return;
+    }
     const slot = this.inventory.getSelectedSlot();
     const itemId = slot?.itemId;
     this.heldTools.trigger(itemId);
@@ -983,8 +1228,67 @@ export class Game {
     this.bus.emit('landmarkReached',{landmarkId:point.id});
     return true;
   }
+  private buildExploreWorld() {
+    return {
+      chunks: this.chunks,
+      dive: this.dive,
+      sector: this.sector,
+      markers: this.mapMarkers,
+      onPoiLooted: (poiId: 'destrocos_radio' | 'boia_vermelha') => {
+        if (poiId === 'destrocos_radio') this.wreckLooted = true;
+        if (poiId === 'boia_vermelha') {
+          this.buoyInspected = true;
+          this.bus.emit('wreckLooted', { wreckId: 'boia_vermelha', itemId: 'sucata' });
+        }
+      },
+      onLootCollected: (items: ReadonlyArray<{ itemId: string; count: number }>, source: string) => {
+        for (const item of items) {
+          this.bus.emit('itemCollected', { itemId: item.itemId, count: item.count, source });
+        }
+      },
+    };
+  }
+
+  private runCoopExploreHost(dt: number, peer: PresenceSession): void {
+    const remote = peer.remotePose;
+    if (remote) {
+      this.discovery.visit(remote.x, remote.z);
+    }
+    const guest = this.guestInventory;
+    if (guest) {
+      for (const req of peer.takeExploreRequests()) {
+        const cached = this.peerLedger.get(req.actionId);
+        if (cached) {
+          peer.acknowledgeExplore(req.seq, cached.ok, cached.reason, req.actionId);
+          continue;
+        }
+        if (!remote) {
+          peer.acknowledgeExplore(req.seq, false, 'Posição do jogador indisponível.', req.actionId);
+          continue;
+        }
+        const res = executeExploreAction(
+          this.buildExploreWorld(),
+          { owner: 'guest', position: { x: remote.x, y: remote.y, z: remote.z }, inventory: guest },
+          req.command
+        );
+        this.peerLedger.record(req.actionId, { ok: res.ok, reason: res.reason });
+        peer.acknowledgeExplore(req.seq, res.ok, res.reason, req.actionId);
+      }
+    }
+    const lootedPois = this.sector.pois.filter((p) => p.looted).map((p) => p.id);
+    peer.broadcastExplore(
+      dt,
+      this.discovery.serialize(),
+      this.chunks.serializeResources(),
+      this.dive.serialize(),
+      lootedPois,
+      [...this.mapMarkers.values()],
+      this.quests.serialize()
+    );
+  }
+
   private handleInteract(): void {
-    if(this.peerSession){if(this.rowing||this.helmKey){this.rowing=false;this.helmKey=null;this.resetMenuInput();return;}if(this.tryBoardRaft())return;if(this.useStair())return;if(this.peerSession.host){const door=this.getNearbyDoor();if(door){door.active=!door.active;this.raftRenderer.syncDynamicModule(door);return;}}this.collectPeerNearby();return;}
+    if(this.peerSession){if(this.rowing||this.helmKey){this.rowing=false;this.helmKey=null;this.resetMenuInput();return;}if(this.tryBoardRaft())return;if(this.useStair())return;const partnerDowned=this.peerSession.host?this.guestDowned:this.hostDowned;const partnerPos=this.peerSession.remotePose;if(partnerDowned&&partnerPos&&Math.hypot(partnerPos.x-this.player.position.x,partnerPos.z-this.player.position.z)<=REVIVE_RANGE){if(!this.peerSession.host){this.peerSession.requestCombat({kind:'revive'});return;}const res=executeCombatAction(this.buildCombatWorld(),this.hostCombatActor(),{kind:'revive'},partnerPos,true);if(res.revivedPartner){this.guestDowned=false;this.guestHp=45;this.hud.pushToast('Você resgatou o parceiro!','success');}return;}if(this.player.underwater){const p=this.player.position,node=this.dive.nearest(p.x,p.y,p.z);if(node){if(!this.peerSession.host){this.peerSession.requestExplore({kind:'collectDive',nodeId:node.id});return;}const res=executeExploreAction(this.buildExploreWorld(),{owner:'host',position:{x:p.x,y:p.y,z:p.z},inventory:this.inventory},{kind:'collectDive',nodeId:node.id});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else this.sfx.playPickup();return;}}for(const poi of this.sector.pois){if(!poi.looted&&Math.hypot(poi.x-this.player.position.x,poi.z-this.player.position.z)<=5.2){if(!this.peerSession.host){this.peerSession.requestExplore({kind:'lootPoi',poiId:poi.id as 'destrocos_radio'|'boia_vermelha'});return;}const res=executeExploreAction(this.buildExploreWorld(),{owner:'host',position:{x:this.player.position.x,y:this.player.position.y,z:this.player.position.z},inventory:this.inventory},{kind:'lootPoi',poiId:poi.id as 'destrocos_radio'|'boia_vermelha'});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else this.sfx.playPickup();return;}}const resNode=this.chunks.nearestResource(this.player.position.x,this.player.position.z,this.player.position.y);if(resNode){if(!this.peerSession.host){this.peerSession.requestExplore({kind:'harvestIsland',resourceId:resNode.id});return;}const res=executeExploreAction(this.buildExploreWorld(),{owner:'host',position:{x:this.player.position.x,y:this.player.position.y,z:this.player.position.z},inventory:this.inventory},{kind:'harvestIsland',resourceId:resNode.id});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else this.sfx.playPickup();return;}const loot=this.fauna.nearestLoot(this.player.position);if(loot){if(!this.peerSession.host){this.peerSession.requestCombat({kind:'claimLoot',lootId:loot.id});return;}const res=executeCombatAction(this.buildCombatWorld(),this.hostCombatActor(),{kind:'claimLoot',lootId:loot.id});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else{this.sfx.playPickup();this.hud.pushToast(`Coletado +${loot.count} Carne crua`,'success');}return;}if(this.peerSession.host){const door=this.getNearbyDoor();if(door){door.active=!door.active;this.raftRenderer.syncDynamicModule(door);return;}}const nearChest=this.findNearestModule(2.6);if(nearChest?.kind==='bau'){if(!this.peerInventoryReady){this.hud.pushToast('Aguarde a sincronização da economia.','info');return;}this.activeChestId=nearChest.id;this.openPanel('bau');return;}this.collectPeerNearby();return;}
     if(this.helmKey||this.rowing){this.helmKey=null;this.rowing=false;this.resetMenuInput();this.hud.pushToast('Navegação liberada.','info');return;}
     if(this.tryBoardRaft())return;
     const door=this.getNearbyDoor();if(door){door.active=!door.active;this.raftRenderer.syncDynamicModule(door);this.hud.pushToast(door.active?'Porta aberta.':'Porta fechada.','info');return;}
@@ -1100,6 +1404,15 @@ export class Game {
         case 'radar': {this.toggleEquipment('radar');return;}
         case 'ancora': {
           this.toggleNavModule('ancora');
+          return;
+        }
+        case 'bau': {
+          if (this.peerSession && !this.peerInventoryReady) {
+            this.hud.pushToast('Aguarde a sincronização da economia.', 'info');
+            return;
+          }
+          this.activeChestId = nearestMod.id;
+          this.openPanel('bau');
           return;
         }
         case 'horta': {
@@ -1399,17 +1712,94 @@ export class Game {
     return nearestGridEntry(this.raftGrid.foundations,p.x,p.y,maxDist,f=>f.hp<f.maxHp);
   }
 
+  private getActiveChestView(): ChestView | null {
+    if (!this.activeChestId) return null;
+    for (const m of this.raftGrid.modules.values()) {
+      if (m.id === this.activeChestId && m.kind === 'bau') {
+        return serializeChestView(m);
+      }
+    }
+    return null;
+  }
+
+  private getChestItemCounts(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const m of this.raftGrid.modules.values()) {
+      if (m.kind !== 'bau') continue;
+      const inv = openChestInventory(m);
+      for (const s of inv.slots) {
+        if (s) counts[s.itemId] = (counts[s.itemId] ?? 0) + s.count;
+      }
+    }
+    return counts;
+  }
+
+  private getChestRevision(chestId: string): number {
+    for (const m of this.raftGrid.modules.values()) {
+      if (m.id === chestId && m.kind === 'bau') return Math.max(1, m.chestRevision ?? 1);
+    }
+    return 1;
+  }
+
   private buildPanelContext(): PanelContext {
+    const peer = this.peerSession;
+    const activeChest = this.getActiveChestView();
+    const chestCounts = this.getChestItemCounts();
+    const partnerSlot = peer
+      ? peer.host
+        ? (this.guestInventory?.getSelectedSlot() ?? null)
+        : this.partnerEquippedSlot
+      : null;
+
     return {
-      onClose: () => this.resumeAfterMenu(),
-      peerBuildOnly:Boolean(this.peerSession),
+      onClose: () => {
+        this.activeChestId = null;
+        this.resumeAfterMenu();
+      },
+      peerBuildOnly: Boolean(peer),
+      peerOnline: Boolean(peer?.online),
+      partnerSlot,
+      activeChest,
+      chestCounts,
+      useChestsForCraft: this.useChestsForCraft,
+      onToggleUseChestsForCraft: (use) => {
+        this.useChestsForCraft = use;
+        this.modals.refreshIfOpen(this.buildPanelContext());
+      },
       inventory: this.inventory,
       quests: this.quests,
       options: this.options,
       hasPurifier: this.raftGrid.hasModuleKind('purificador'),
       hasGrill: this.raftGrid.hasModuleKind('churrasqueira'),
       onCraft: (recipe) => {
-        if(this.peerSession){if(recipe.bench!=='manual'){this.hud.pushToast('Equipamentos de produção ainda não sincronizados.','info');return;}if(!this.peerSession.host){this.requestPeerEconomy({action:'craft',recipe:recipe.id});return;}if(craftShared(this.inventory,recipe.id)){this.modals.refreshIfOpen(this.buildPanelContext());this.updateHud();}else this.hud.pushToast('Recursos ou espaço insuficientes.','warn');return;}
+        if (peer) {
+          if (!peer.host) {
+            this.requestPeerEconomy({ action: 'craft', recipe: recipe.id, useChests: this.useChestsForCraft });
+            return;
+          }
+          if (craftShared(this.inventory, recipe.id, this.raftGrid, this.useChestsForCraft)) {
+            this.sfx.playBuild();
+            this.modals.refreshIfOpen(this.buildPanelContext());
+            this.updateHud();
+            this.hud.pushToast(`Fabricado: ${recipe.name}`, 'success');
+          } else {
+            this.hud.pushToast('Recursos, bancada ou espaço insuficientes.', 'warn');
+          }
+          return;
+        }
+        if (this.useChestsForCraft) {
+          if (craftShared(this.inventory, recipe.id, this.raftGrid, true)) {
+            this.bus.emit('crafted', {
+              recipeId: recipe.id,
+              itemId: recipe.outputItemId ?? '',
+              count: recipe.outputCount ?? 1,
+            });
+            this.sfx.playBuild();
+            this.hud.pushToast(`Fabricado: ${recipe.name}`, 'success');
+            this.modals.refreshIfOpen(this.buildPanelContext());
+            return;
+          }
+        }
         const res = this.inventory.craft(recipe);
         if (!res.ok) {
           this.hud.pushToast(res.reason ?? 'Não foi possível fabricar.', 'warn');
@@ -1422,6 +1812,112 @@ export class Game {
         });
         this.sfx.playBuild();
         this.hud.pushToast(`Fabricado: ${recipe.name}`, 'success');
+        this.modals.refreshIfOpen(this.buildPanelContext());
+      },
+      onGivePartner: (idx, amount) => {
+        if (!peer) return;
+        if (!peer.host) {
+          this.requestPeerEconomy({ action: 'givePartner', fromSlot: idx, amount });
+          return;
+        }
+        const guest = this.guestInventory;
+        const remote = peer.remotePose;
+        if (!guest || !remote) {
+          this.hud.pushToast('Parceiro indisponível.', 'warn');
+          return;
+        }
+        const dist = Math.hypot(remote.x - this.player.position.x, remote.z - this.player.position.z);
+        const res = transferToPartner(this.inventory, guest, idx, amount, dist);
+        if (!res.ok) {
+          this.hud.pushToast(res.reason ?? 'Não foi possível transferir.', 'warn');
+          return;
+        }
+        this.sfx.playPickup();
+        this.hud.pushToast('Item enviado para o parceiro.', 'success');
+        this.modals.refreshIfOpen(this.buildPanelContext());
+        this.updateHud();
+      },
+      onSwapPartnerEquipment: (idx) => {
+        if (!peer) return;
+        if (!peer.host) {
+          const partnerIdx = this.guestInventory?.selectedHotbar ?? 0;
+          this.requestPeerEconomy({ action: 'swapEquipment', mySlot: idx, partnerSlot: partnerIdx });
+          return;
+        }
+        const guest = this.guestInventory;
+        const remote = peer.remotePose;
+        if (!guest || !remote) {
+          this.hud.pushToast('Parceiro indisponível.', 'warn');
+          return;
+        }
+        const dist = Math.hypot(remote.x - this.player.position.x, remote.z - this.player.position.z);
+        const res = swapPartnerSlot(this.inventory, idx, guest, guest.selectedHotbar, dist);
+        if (!res.ok) {
+          this.hud.pushToast(res.reason ?? 'Não foi possível trocar.', 'warn');
+          return;
+        }
+        this.sfx.playPickup();
+        this.hud.pushToast('Equipamento trocado com o parceiro!', 'success');
+        this.modals.refreshIfOpen(this.buildPanelContext());
+        this.updateHud();
+      },
+      onChestDeposit: (chestId, fromSlot, amount) => {
+        const rev = this.getChestRevision(chestId);
+        if (peer && !peer.host) {
+          this.requestPeerEconomy({ action: 'chestDeposit', chestId, chestRevision: rev, fromSlot, amount });
+          return;
+        }
+        const local = this.raftRenderer.worldToLocalXZ(this.player.position.x, this.player.position.z, this.localQuery);
+        const res = executeChestAction(this.raftGrid, this.inventory, { action: 'chestDeposit', chestId, chestRevision: rev, fromSlot, amount }, local.x, local.y);
+        if (!res.ok) this.hud.pushToast(res.reason ?? 'Falha ao depositar.', 'warn');
+        else this.sfx.playPickup();
+        this.modals.refreshIfOpen(this.buildPanelContext());
+        this.updateHud();
+      },
+      onChestWithdraw: (chestId, fromSlot, amount) => {
+        const rev = this.getChestRevision(chestId);
+        if (peer && !peer.host) {
+          this.requestPeerEconomy({ action: 'chestWithdraw', chestId, chestRevision: rev, fromSlot, amount });
+          return;
+        }
+        const local = this.raftRenderer.worldToLocalXZ(this.player.position.x, this.player.position.z, this.localQuery);
+        const res = executeChestAction(this.raftGrid, this.inventory, { action: 'chestWithdraw', chestId, chestRevision: rev, fromSlot, amount }, local.x, local.y);
+        if (!res.ok) this.hud.pushToast(res.reason ?? 'Falha ao retirar.', 'warn');
+        else this.sfx.playPickup();
+        this.modals.refreshIfOpen(this.buildPanelContext());
+        this.updateHud();
+      },
+      onChestMove: (chestId, from, to) => {
+        const rev = this.getChestRevision(chestId);
+        if (peer && !peer.host) {
+          this.requestPeerEconomy({ action: 'chestMove', chestId, chestRevision: rev, from, to });
+          return;
+        }
+        const local = this.raftRenderer.worldToLocalXZ(this.player.position.x, this.player.position.z, this.localQuery);
+        const res = executeChestAction(this.raftGrid, this.inventory, { action: 'chestMove', chestId, chestRevision: rev, from, to }, local.x, local.y);
+        if (!res.ok) this.hud.pushToast(res.reason ?? 'Falha ao mover no baú.', 'warn');
+        this.modals.refreshIfOpen(this.buildPanelContext());
+      },
+      onChestSplit: (chestId, index) => {
+        const rev = this.getChestRevision(chestId);
+        if (peer && !peer.host) {
+          this.requestPeerEconomy({ action: 'chestSplit', chestId, chestRevision: rev, index });
+          return;
+        }
+        const local = this.raftRenderer.worldToLocalXZ(this.player.position.x, this.player.position.z, this.localQuery);
+        const res = executeChestAction(this.raftGrid, this.inventory, { action: 'chestSplit', chestId, chestRevision: rev, index }, local.x, local.y);
+        if (!res.ok) this.hud.pushToast(res.reason ?? 'Falha ao dividir no baú.', 'warn');
+        this.modals.refreshIfOpen(this.buildPanelContext());
+      },
+      onChestSort: (chestId) => {
+        const rev = this.getChestRevision(chestId);
+        if (peer && !peer.host) {
+          this.requestPeerEconomy({ action: 'chestSort', chestId, chestRevision: rev });
+          return;
+        }
+        const local = this.raftRenderer.worldToLocalXZ(this.player.position.x, this.player.position.z, this.localQuery);
+        const res = executeChestAction(this.raftGrid, this.inventory, { action: 'chestSort', chestId, chestRevision: rev }, local.x, local.y);
+        if (!res.ok) this.hud.pushToast(res.reason ?? 'Falha ao organizar baú.', 'warn');
         this.modals.refreshIfOpen(this.buildPanelContext());
       },
       onSelectBuild: (kind: StructureKind, recipe: RecipeDef) => {
@@ -1508,7 +2004,7 @@ export class Game {
   }
 
   private openPanel(tab: PanelTab): void {
-    if(this.peerSession&&(!['mochila','construcao'].includes(tab)||!this.peerInventoryReady)){this.hud.pushToast('Aguarde a sincronização da mochila. Diário e saves ainda indisponíveis.','info');return;}
+    if(this.peerSession&&(!['mochila','construcao','bau','diario'].includes(tab)||!this.peerInventoryReady)){this.hud.pushToast('Aguarde a sincronização da mochila. Saves ficam no menu Esc.','info');return;}
     this.helmKey=null;this.rowing=false;this.binocular=false;
     if (!this.started) return;
     this.resetMenuInput();
@@ -1535,6 +2031,7 @@ export class Game {
       onExport: () => this.exportSaveFile(),
       onOpenOptions: () => this.openPanel('opcoes'),
       onLeavePeer:this.peerSession?()=>{this.peerSession?.close();window.location.reload();}:undefined,
+      canSaveCoop: Boolean(this.peerSession?.host),
     });
   }
 
@@ -1573,8 +2070,22 @@ export class Game {
   }
 
   private buildSaveData(): WorldSaveData {
+    const remote = this.peerSession?.remotePose;
+    const coopPeers =
+      this.peerSession?.host && this.guestInventory
+        ? {
+            guest_1: {
+              inventory: this.guestInventory.serialize(),
+              position: remote
+                ? { x: remote.x, y: remote.y, z: remote.z }
+                : { x: this.raftRenderer.x + 1, y: 0.65, z: this.raftRenderer.z },
+            },
+          }
+        : undefined;
+
     return {
       schemaVersion: SAVE_SCHEMA_VERSION,
+      mode: this.peerSession ? 'coop' : 'solo',
       worldId: this.worldId,
       seed: this.seed,
       epoch: this.epoch,
@@ -1598,6 +2109,8 @@ export class Game {
       discoveredChunks:this.discovery.serialize(),
       animalDeltas:this.fauna.serialize(),
       depletedDiveResources:this.dive.serialize(),
+      bossState: this.shark.serialize(),
+      ...(coopPeers ? { coopPeers } : {}),
       worldFlags: {
         wreckLooted: this.wreckLooted,
         buoyInspected: this.buoyInspected,
@@ -1607,23 +2120,24 @@ export class Game {
   }
 
   private async saveWorld(mode: 'rotating' | 'checkpoint'): Promise<void> {
-    if(this.peerSession)return;
+    if(this.peerSession && !this.peerSession.host)return;
+    const scope = this.peerSession ? 'coop' : 'solo';
     try {
       this.saveStatus = 'Salvando...';
       const data = this.buildSaveData();
       if (mode === 'checkpoint') {
-        await this.store.writeSlot('checkpoint', data);
+        await this.store.writeSlot(scope === 'coop' ? 'coop_checkpoint' : 'checkpoint', data);
       } else {
-        await this.store.saveRotating(data);
+        await this.store.saveRotating(data, scope);
       }
-      this.saveStatus = `Salvo ${this.clock.getFormattedTime()}`;
+      this.saveStatus = `${scope === 'coop' ? 'Coop salvo' : 'Salvo'} ${this.clock.getFormattedTime()}`;
     } catch {
       this.saveStatus = 'Erro ao salvar';
     }
   }
 
   private exportSaveFile(): void {
-    if(this.peerSession)return;
+    if(this.peerSession && !this.peerSession.host)return;
     const json = this.store.exportJson(this.buildSaveData());
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1632,6 +2146,171 @@ export class Game {
     a.download = `mare-perdida-${this.worldId}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  private buildCombatWorld() {
+    return {
+      shark: this.shark,
+      fauna: this.fauna,
+      predators: this.predators,
+      grid: this.raftGrid,
+      raftToLocal: (wx: number, wz: number) => {
+        const l = this.raftRenderer.worldToLocalXZ(wx, wz, this.localQuery);
+        return { gx: Math.round(l.x), gz: Math.round(l.y) };
+      },
+      cooldowns: this.combatCooldowns,
+      nowMs: performance.now(),
+    };
+  }
+
+  private hostCombatActor() {
+    return {
+      actorId: 'host',
+      position: { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z },
+      downed: this.hostDowned,
+      inventory: this.inventory,
+    };
+  }
+
+  private applyGuestDamage(dmg: number): void {
+    if (this.guestDowned) return;
+    this.guestHp = Math.max(0, this.guestHp - dmg);
+    if (this.guestHp <= 0) {
+      this.guestDowned = true;
+      this.guestDownedTimer = REVIVE_WINDOW_SEC;
+      this.hud.pushToast('Parceiro incapacitado! Aproxime-se e use [E/Ação] para resgatar.', 'danger');
+    }
+  }
+
+  private applyHostDamage(dmg: number): void {
+    if (this.hostDowned) return;
+    this.survival.applyDamage(dmg);
+    if (this.survival.health <= 0) {
+      this.hostDowned = true;
+      this.hostDownedTimer = REVIVE_WINDOW_SEC;
+      this.survival.dead = false;
+      this.hud.pushToast('Você caiu! Aguarde o parceiro resgatar com [E/Ação].', 'danger');
+    }
+  }
+
+  private runCoopCombatHost(dt: number, peer: PresenceSession): void {
+    const remote = peer.remotePose;
+    const playerCount = peer.online ? 2 : 1;
+    this.shark.setPlayerCount(playerCount);
+
+    // Escolhe o jogador mais próximo do tubarão para perseguição na água
+    const targetPos =
+      remote && remote.wet && (!this.player.inWater || Math.hypot(remote.x - this.shark.getPosition().x, remote.z - this.shark.getPosition().z) < this.player.position.distanceTo(this.shark.getPosition()))
+        ? new THREE.Vector3(remote.x, remote.y, remote.z)
+        : this.player.position;
+    const targetWet = targetPos === this.player.position ? this.player.inWater : Boolean(remote?.wet);
+
+    const prevState = this.shark.state;
+    this.shark.update(
+      dt,
+      this.raftGrid,
+      this.raftRenderer,
+      targetPos,
+      targetWet,
+      this.clock.elapsedSeconds,
+      this.weather.stormFactor,
+      (dmg) => {
+        if (targetPos === this.player.position) this.applyHostDamage(dmg);
+        else this.applyGuestDamage(dmg);
+      },
+      () => this.sfx.playSharkAlert()
+    );
+    if (prevState !== 'BITING' && this.shark.state === 'BITING') {
+      this.raftRenderer.syncWithGrid(this.raftGrid);
+    }
+
+    // Fauna e predadores seguem o jogador mais próximo
+    const hostOnLand = !this.player.inWater && this.chunks.groundHeight(this.player.position.x, this.player.position.z) !== null;
+    const island = this.chunks.nearestIsland(this.player.position.x, this.player.position.z);
+    this.fauna.update(
+      dt,
+      island,
+      this.player.position,
+      hostOnLand && !this.hostDowned,
+      (dmg, name) => { this.applyHostDamage(dmg); this.hud.pushToast(`${name} atacou!`, 'danger'); },
+      (x, z, y, fx, fz) => this.chunks.blocksMovement(x, z, y, fx, fz)
+    );
+    this.predators.update(
+      dt,
+      this.player.position,
+      this.player.underwater && !this.hostDowned,
+      this.seed,
+      this.options.quality === 'baixo',
+      (dmg, name) => { this.applyHostDamage(dmg); this.hud.pushToast(`${name} atacou!`, 'danger'); },
+      (x, z) => this.chunks.groundHeight(x, z)
+    );
+
+    // Processar requisições de combate do convidado
+    const guest = this.guestInventory;
+    if (guest) {
+      for (const req of peer.takeCombatRequests()) {
+        const cached = this.peerLedger.get(req.actionId);
+        if (cached) {
+          peer.acknowledgeCombat(req.seq, cached.ok, cached.reason, req.actionId);
+          continue;
+        }
+        if (!remote) {
+          peer.acknowledgeCombat(req.seq, false, 'Posição do jogador indisponível.', req.actionId);
+          continue;
+        }
+        const res = executeCombatAction(
+          this.buildCombatWorld(),
+          {
+            actorId: 'guest',
+            position: { x: remote.x, y: remote.y, z: remote.z },
+            downed: this.guestDowned,
+            inventory: guest,
+          },
+          req.command,
+          { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z },
+          this.hostDowned
+        );
+        if (res.revivedPartner) {
+          this.hostDowned = false;
+          this.hostDownedTimer = 0;
+          this.survival.health = 45;
+          this.hud.pushToast('Parceiro resgatou você!', 'success');
+        }
+        if (res.repairedCell) {
+          this.raftRenderer.syncWithGrid(this.raftGrid);
+        }
+        this.peerLedger.record(req.actionId, { ok: res.ok, reason: res.reason });
+        peer.acknowledgeCombat(req.seq, res.ok, res.reason, req.actionId);
+      }
+    }
+
+    // Temporizadores de incapacitação / respawn seguro
+    if (this.hostDowned) {
+      this.hostDownedTimer -= dt;
+      if (this.hostDownedTimer <= 0 || this.guestDowned) {
+        this.hostDowned = false;
+        this.survival.health = 50;
+        this.player.moveToRaftSafe(this.raftRenderer, this.raftGrid);
+        this.hud.pushToast('Você foi levado de volta à jangada.', 'warn');
+      }
+    }
+    if (this.guestDowned) {
+      this.guestDownedTimer -= dt;
+      if (this.guestDownedTimer <= 0 || this.hostDowned) {
+        this.guestDowned = false;
+        this.guestHp = 50;
+      }
+    }
+
+    peer.broadcastCombat(
+      dt,
+      this.shark.getNetworkSnapshot(),
+      this.fauna.getNetworkSnapshot(),
+      this.predators.getNetworkSnapshot(),
+      this.hostDowned,
+      this.guestDowned,
+      Math.round(this.guestHp)
+    );
   }
 
   private updateHud(): void {
@@ -1674,6 +2353,13 @@ export class Game {
     const hd=headingDegrees(this.raftRenderer.heading);
     compassText+=' · Proa '+cardinal(hd)+' '+Math.round(hd)+'°';
     if(island){const b=bearing(island.x-this.player.position.x,island.z-this.player.position.z);compassText+=' · Ilha a '+cardinal(b);}
+    let peerCompass = this.peerSession ? this.peerSession.status : compassText;
+    if (this.peerSession?.remotePose) {
+      const rp = this.peerSession.remotePose;
+      const pDist = Math.round(Math.hypot(rp.x - this.player.position.x, rp.z - this.player.position.z));
+      const pDir = cardinal(bearing(rp.x - this.player.position.x, rp.z - this.player.position.z));
+      peerCompass += ` · Parceiro ${pDist} m ${pDir}`;
+    }
     this.hud.update({
       survival: this.survival,
       inventory: this.inventory,
@@ -1682,17 +2368,32 @@ export class Game {
       clockText: this.clock.getFormattedTime(),
       dayCount: this.clock.dayCount,
       weather: this.weather.weather,
-      compassText:this.peerSession?this.peerSession.status:compassText,
-      minimap:this.hud.isMinimapVisible()?minimapSvg(this.seed,this.discovery,this.player.position.x,this.player.position.z,this.raftRenderer.x,this.raftRenderer.z,this.player.yaw,radar):'',
+      compassText: peerCompass,
+      minimap:this.hud.isMinimapVisible()?minimapSvg(this.seed,this.discovery,this.player.position.x,this.player.position.z,this.raftRenderer.x,this.raftRenderer.z,this.player.yaw,radar,this.peerSession?.remotePose??null,[...this.mapMarkers.values()]):'',
       promptText: prompt,
       buildModeLabel: this.buildRecipe ? this.buildRecipe.name : null,
       saveStatus: this.saveStatus,
-      sharkWarning:this.peerSession?null:sharkWarning??this.predators.warning(this.player.position)??this.fauna.warning(this.player.position),
+      sharkWarning: sharkWarning ?? this.predators.warning(this.player.position) ?? this.fauna.warning(this.player.position),
     });
   }
 
   private computePromptText(): string {
-    if(this.peerSession&&!this.buildRecipe)return this.canBoardRaft()?'[E/Ação] Subir na jangada':this.peerSession.host?'P2P · E: coletar · I: mochila · B: construir · O: remar':'P2P · E: coletar · I: mochila · B: construir · H: âncora';
+    if(this.peerSession&&!this.buildRecipe){
+      const myDowned = this.peerSession.host ? this.hostDowned : this.guestDowned;
+      if (myDowned) return 'Incapacitado — aguarde o parceiro resgatar com [E/Ação]!';
+      const partnerDowned = this.peerSession.host ? this.guestDowned : this.hostDowned;
+      const partnerPos = this.peerSession.remotePose;
+      if (partnerDowned && partnerPos && Math.hypot(partnerPos.x - this.player.position.x, partnerPos.z - this.player.position.z) <= REVIVE_RANGE) {
+        return '[E/Ação] Resgatar parceiro';
+      }
+      if(this.fauna.nearestLoot(this.player.position))return '[E/Ação] Recolher carne da caça';
+      if(this.player.underwater){const p=this.player.position,dn=this.dive.nearest(p.x,p.y,p.z);if(dn)return '[E/Ação] '+dn.label;}
+      const rNode=this.chunks.nearestResource(this.player.position.x,this.player.position.z,this.player.position.y);
+      if(rNode)return '[E/Ação] '+rNode.label;
+      if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
+      if(this.findNearestModule(2.6)?.kind==='bau')return '[E/Ação] Abrir baú compartilhado';
+      return this.peerSession.host?'P2P · E: coletar/baú · Click: lança/isca · I: mochila · B: construir':'P2P · E: coletar/baú · Click: lança/isca · I: mochila · B: construir';
+    }
     if(this.rowing||this.helmKey)return this.raftGrid.isAnchorDropped()?'Âncora baixada — [H] recolher · [E/Ação] sair':(this.rowing?'Remo':this.raftGrid.modules.get(this.helmKey??'')?.kind==='motor'?'Motor':'Leme')+' · W/S avançar/recuar · A/D virar · [E/Ação] sair';
     if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
     const door=this.getNearbyDoor();if(door)return door.active?'[E/Ação] Fechar porta':'[E/Ação] Abrir porta';
@@ -1731,6 +2432,7 @@ export class Game {
         motor:'[E] Abastecer motor · [K] Pilotar',farol_nav:'[E] Ligar/desligar farol',radar:'[E] Ligar/desligar radar',
         vela: mod.active ? '[E] Recolher vela' : '[E] Abrir vela',
         ancora: mod.active ? '[E] Subir âncora' : '[E] Lançar âncora',
+        bau: '[E/Ação] Abrir baú',
         horta: mod.readyCount > 0 ? '[E] Colher fruto salino' : '[E] Plantar semente',
       };
       if (labels[mod.kind]) return labels[mod.kind];

@@ -3,14 +3,21 @@ import { ITEMS } from '../data/items';
 import { gameIcon } from './Icons';
 import {renderSettings} from './SettingsView';
 import { RECIPES, type RecipeDef, type StructureKind } from '../data/recipes';
-import type { Inventory } from '../player/Inventory';
+import type { Inventory, InventorySlot } from '../player/Inventory';
+import type { ChestView } from '../raft/ChestStorage';
 import type { QuestEngine } from '../quests/QuestEngine';
 import type { GameOptions } from '../save/Store';
 
-export type PanelTab = 'mochila' | 'construcao' | 'diario' | 'opcoes';
+export type PanelTab = 'mochila' | 'construcao' | 'bau' | 'diario' | 'opcoes';
 
 export interface PanelContext {
   peerBuildOnly?:boolean;
+  peerOnline?: boolean;
+  partnerSlot?: InventorySlot | null;
+  activeChest?: ChestView | null;
+  chestCounts?: Record<string, number>;
+  useChestsForCraft?: boolean;
+  onToggleUseChestsForCraft?: (use: boolean) => void;
   onClose: () => void;
   inventory: Inventory;
   quests: QuestEngine;
@@ -24,6 +31,13 @@ export interface PanelContext {
   onSwapSlots: (from: number, to: number) => void;
   onSplitSlot: (index: number) => void;
   onOrganizeInventory: () => void;
+  onGivePartner?: (index: number, amount?: number) => void;
+  onSwapPartnerEquipment?: (index: number) => void;
+  onChestDeposit?: (chestId: string, fromSlot: number, amount?: number) => void;
+  onChestWithdraw?: (chestId: string, fromSlot: number, amount?: number) => void;
+  onChestMove?: (chestId: string, from: number, to: number) => void;
+  onChestSplit?: (chestId: string, index: number) => void;
+  onChestSort?: (chestId: string) => void;
   onOptionsChanged: (opts: GameOptions) => void;
   onManualSave: () => void;
   onExportSave: () => void;
@@ -155,14 +169,20 @@ export class Modals {
     onExport: () => void;
     onOpenOptions: () => void;
     onLeavePeer?:()=>void;
+    canSaveCoop?: boolean;
   }): void {
     this.menuBackdrop.classList.remove('hidden');
+    const saveButtons = !params.onLeavePeer
+      ? '<button class="btn" id="pm-save">Salvar Agora (Slot A/B)</button><button class="btn" id="pm-export">Exportar Save (.json)</button><button class="btn" id="pm-opts">Opções e Acessibilidade</button>'
+      : params.canSaveCoop
+        ? '<button class="btn" id="pm-save">Salvar Mundo Coop (A/B)</button><button class="btn" id="pm-export">Exportar Save Coop (.json)</button>'
+        : '';
     this.menuBackdrop.innerHTML = `
       <div class="modal-card" style="max-width:400px;text-align:center;">
         <h2 style="margin:0;">Jogo Pausado</h2>
         <button class="btn primary" id="pm-resume">Retomar</button>
-        ${params.onLeavePeer?'<button class="btn" id="pm-peer-leave">Encerrar teste P2P e voltar ao menu</button>':'<button class="btn" id="pm-save">Salvar Agora (Slot A/B)</button><button class="btn" id="pm-export">Exportar Save (.json)</button>'}
-        ${params.onLeavePeer?'':'<button class="btn" id="pm-opts">Opções e Acessibilidade</button>'}
+        ${saveButtons}
+        ${params.onLeavePeer?'<button class="btn" id="pm-peer-leave">Encerrar sessão P2P e voltar ao menu</button>':''}
       </div>
     `;
     this.menuBackdrop.querySelector('#pm-resume')?.addEventListener('click', () => {
@@ -202,6 +222,7 @@ export class Modals {
         <div class="modal-tabs">
           <button class="tab-btn ${tab === 'mochila' ? 'active' : ''}" data-t="mochila">${gameIcon('mochila')} Mochila & Fabricação</button>
           <button class="tab-btn ${tab === 'construcao' ? 'active' : ''}" data-t="construcao">${gameIcon('construcao')} Construção Naval</button>
+          ${ctx.activeChest ? `<button class="tab-btn ${tab === 'bau' ? 'active' : ''}" data-t="bau">${gameIcon('bau')} Baú</button>` : ''}
           <button class="tab-btn ${tab === 'diario' ? 'active' : ''}" data-t="diario">${gameIcon('diario')} Diário</button>
           <button class="tab-btn ${tab === 'opcoes' ? 'active' : ''}" data-t="opcoes">${gameIcon('opcoes')} Opções & Saves</button>
           <button class="btn" id="panel-close" style="margin-left:auto;">${gameIcon('close')} Fechar [Esc]</button>
@@ -210,7 +231,7 @@ export class Modals {
       </div>
     `;
 
-    if(ctx.peerBuildOnly)for(const el of this.modalBackdrop.querySelectorAll('[data-t]:not([data-t="construcao"]):not([data-t="mochila"])'))el.remove();
+    if(ctx.peerBuildOnly)for(const el of this.modalBackdrop.querySelectorAll('[data-t]:not([data-t="construcao"]):not([data-t="mochila"]):not([data-t="bau"]):not([data-t="diario"])'))el.remove();
     this.modalBackdrop.querySelectorAll('[data-t]').forEach((el) => {
       el.addEventListener('click', () => {
         this.currentTab = el.getAttribute('data-t') as PanelTab;
@@ -225,6 +246,7 @@ export class Modals {
     const body = this.modalBackdrop.querySelector('#panel-body')!;
     if (tab === 'mochila') this.renderBackpackAndCraft(body, ctx);
     else if (tab === 'construcao') this.renderBuildTab(body, ctx);
+    else if (tab === 'bau') this.renderChestTab(body, ctx);
     else if (tab === 'diario') this.renderJournalTab(body, ctx);
     else this.renderOptionsTab(body, ctx);
   }
@@ -245,16 +267,18 @@ export class Modals {
       });
 
     const craftRecipes = RECIPES.filter((r) => !r.placesStructure);
+    const chestCounts = ctx.useChestsForCraft ? (ctx.chestCounts ?? {}) : {};
+    const totalCount = (itemId: string) => ctx.inventory.getItemCount(itemId) + (chestCounts[itemId] ?? 0);
     const recipesHtml = craftRecipes
       .map((r) => {
         const benchOk =
           r.bench === 'manual' ||
           (r.bench === 'purificador' && ctx.hasPurifier) ||
           (r.bench === 'churrasqueira' && ctx.hasGrill);
-        const hasMat = ctx.inventory.hasItems(r.ingredients);
+        const hasMat = r.ingredients.every((i) => totalCount(i.itemId) >= i.count);
         const canCraft = benchOk && hasMat;
         const ingText = r.ingredients
-          .map((i) => `${gameIcon(i.itemId)} ${ITEMS[i.itemId]?.name ?? i.itemId} (${ctx.inventory.getItemCount(i.itemId)}/${i.count})`)
+          .map((i) => `${gameIcon(i.itemId)} ${ITEMS[i.itemId]?.name ?? i.itemId} (${totalCount(i.itemId)}/${i.count})`)
           .join(' · ');
         const benchHint =
           r.bench === 'purificador' && !ctx.hasPurifier
@@ -273,6 +297,11 @@ export class Modals {
       })
       .join('');
 
+    const hasChestResources = Boolean(ctx.chestCounts && Object.keys(ctx.chestCounts).length > 0);
+    const craftChestToggle = hasChestResources
+      ? `<label style="display:flex;align-items:center;gap:6px;font-size:0.84em;margin-bottom:8px;cursor:pointer;"><input type="checkbox" data-use-chests ${ctx.useChestsForCraft ? 'checked' : ''}> Usar recursos dos baús da jangada</label>`
+      : '';
+
     body.innerHTML = `
       <div class="grid-2">
         <div>
@@ -283,6 +312,7 @@ export class Modals {
         </div>
         <div>
           <h3 style="margin-top:0;">Fabricação</h3>
+          ${craftChestToggle}
           ${recipesHtml}
         </div>
       </div>
@@ -297,12 +327,18 @@ export class Modals {
         let selected = -1, dragged = -1;
         const tools = document.createElement('div');
         tools.className = 'mare-inventory-actions';
-        tools.innerHTML = '<div class="mare-inventory-hint" aria-live="polite"></div><div class="mare-item-detail" aria-live="polite"></div><div class="mare-inventory-buttons"><button type="button" class="btn primary" data-inv-use>Usar</button><button type="button" class="btn" data-inv-equip>Equipar</button><button type="button" class="btn" data-inv-split>Dividir pilha</button><button type="button" class="btn" data-inv-sort>Organizar mochila</button><button type="button" class="btn" data-inv-cancel>Cancelar</button></div>';
+        const partnerName = ctx.partnerSlot ? (ITEMS[ctx.partnerSlot.itemId]?.name ?? ctx.partnerSlot.itemId) : 'Vazio';
+        const coopButtons = ctx.peerBuildOnly
+          ? `<button type="button" class="btn" data-inv-give>Enviar ao parceiro</button><button type="button" class="btn" data-inv-swap-eq title="Parceiro equipado: ${partnerName}">Trocar equipado (${partnerName})</button>`
+          : '';
+        tools.innerHTML = `<div class="mare-inventory-hint" aria-live="polite"></div><div class="mare-item-detail" aria-live="polite"></div><div class="mare-inventory-buttons"><button type="button" class="btn primary" data-inv-use>Usar</button><button type="button" class="btn" data-inv-equip>Equipar</button><button type="button" class="btn" data-inv-split>Dividir pilha</button><button type="button" class="btn" data-inv-sort>Organizar mochila</button>${coopButtons}<button type="button" class="btn" data-inv-cancel>Cancelar</button></div>`;
         grid.after(tools);
         const hint = tools.querySelector<HTMLElement>('.mare-inventory-hint')!;
         const use = tools.querySelector<HTMLButtonElement>('[data-inv-use]')!;
         const split = tools.querySelector<HTMLButtonElement>('[data-inv-split]')!;
         const equip=tools.querySelector<HTMLButtonElement>('[data-inv-equip]')!;
+        const giveBtn = tools.querySelector<HTMLButtonElement>('[data-inv-give]');
+        const swapEqBtn = tools.querySelector<HTMLButtonElement>('[data-inv-swap-eq]');
         const detail=tools.querySelector<HTMLElement>('.mare-item-detail')!;
         const search=body.querySelector<HTMLInputElement>('[data-item-search]')!;
         const category=body.querySelector<HTMLSelectElement>('[data-item-category]')!;
@@ -327,6 +363,8 @@ export class Modals {
           const def=slot?ITEMS[slot.itemId]:null;
           use.disabled=!def||(def.hungerRestore===undefined&&def.thirstRestore===undefined&&def.healthRestore===undefined);
           equip.disabled=!slot;
+          if (giveBtn) giveBtn.disabled = !slot || !ctx.peerOnline;
+          if (swapEqBtn) swapEqBtn.disabled = (!slot && !ctx.partnerSlot) || !ctx.peerOnline;
           split.disabled = !slot || slot.durability!==undefined || slot.count<2 || !ctx.inventory.slots.includes(null); cancel.disabled = selected<0;
           detail.textContent=slot&&def?def.description+' · Quantidade: '+slot.count+'/'+def.stackMax+(slot.durability!==undefined?' · Durabilidade: '+slot.durability+'/'+(def.maxDurability??slot.durability):''):'Selecione um item para consultar suas informações.';
         };
@@ -355,10 +393,15 @@ export class Modals {
         use.addEventListener('click',()=>{if(selected<0||use.disabled)return;ctx.onUseInventorySlot(selected);});
         equip.addEventListener('click',()=>{if(selected<0)return;ctx.onMoveToHotbar(selected);});
         split.addEventListener('click',()=>{if(selected>=0)ctx.onSplitSlot(selected);});
+        giveBtn?.addEventListener('click',()=>{if(selected>=0&&!giveBtn.disabled)ctx.onGivePartner?.(selected);});
+        swapEqBtn?.addEventListener('click',()=>{const target=selected>=0?selected:ctx.inventory.selectedHotbar;if(!swapEqBtn.disabled)ctx.onSwapPartnerEquipment?.(target);});
         cancel.addEventListener('click',()=>{selected=-1;paint();});
         paint();
       }
     }
+    body.querySelector<HTMLInputElement>('[data-use-chests]')?.addEventListener('change', (ev) => {
+      ctx.onToggleUseChestsForCraft?.((ev.target as HTMLInputElement).checked);
+    });
     body.querySelectorAll('[data-craft]').forEach((el) => {
       el.addEventListener('click', () => {
         const id = el.getAttribute('data-craft');
@@ -402,6 +445,112 @@ export class Modals {
         }
       });
     });
+  }
+
+  private renderChestTab(body: Element, ctx: PanelContext): void {
+    const chest = ctx.activeChest;
+    if (!chest) {
+      body.innerHTML = '<p style="color:var(--muted);">Nenhum baú selecionado. Aproxime-se de um baú e pressione E/Ação.</p>';
+      return;
+    }
+
+    const renderSlots = (slots: Array<InventorySlot | null>, prefix: 'chest' | 'bag') =>
+      slots
+        .map((s, idx) => {
+          const def = s ? ITEMS[s.itemId] : null;
+          const dur =
+            s?.durability !== undefined && def?.maxDurability
+              ? Math.round((100 * s.durability) / def.maxDurability)
+              : null;
+          return `
+            <div class="slot-btn mare-inv-tile" data-${prefix}-slot="${idx}" role="button" tabindex="0" title="${def ? `${def.name}: ${def.description}` : 'Vazio'}">
+              <span class="slot-key">${idx + 1}</span>
+              <span class="slot-art">${def ? gameIcon(def.id, 'item') : ''}</span>
+              <span class="slot-count">${s ? (s.durability !== undefined ? `${s.durability}` : s.count) : ''}</span>
+              <span class="mare-item-name">${def?.name ?? 'Vazio'}</span>
+              ${dur !== null ? `<span class="mare-item-condition"><i style="width:${Math.max(0, Math.min(100, dur))}%"></i></span>` : ''}
+            </div>`;
+        })
+        .join('');
+
+    body.innerHTML = `
+      <div class="grid-2">
+        <div>
+          <h3 style="margin-top:0;">Baú Compartilhado (${chest.slots.length} slots · rev ${chest.revision})</h3>
+          <div style="font-size:0.8em;color:var(--muted);margin-bottom:8px;">Selecione um espaço para mover/combinar no baú ou retirar para sua mochila.</div>
+          <div class="mare-slot-section" data-chest-grid>${renderSlots(chest.slots, 'chest')}</div>
+          <div class="mare-inventory-buttons" style="margin-top:8px;">
+            <button type="button" class="btn primary" data-ch-take-all disabled>Retirar tudo</button>
+            <button type="button" class="btn" data-ch-take-one disabled>Retirar 1</button>
+            <button type="button" class="btn" data-ch-split disabled>Dividir</button>
+            <button type="button" class="btn" data-ch-sort>Organizar baú</button>
+          </div>
+        </div>
+        <div>
+          <h3 style="margin-top:0;">Sua Mochila (${ctx.inventory.capacity} slots)</h3>
+          <div style="font-size:0.8em;color:var(--muted);margin-bottom:8px;">Selecione um item da mochila para depositar no baú.</div>
+          <div class="mare-slot-section" data-bag-grid>${renderSlots(ctx.inventory.slots, 'bag')}</div>
+          <div class="mare-inventory-buttons" style="margin-top:8px;">
+            <button type="button" class="btn primary" data-bag-put-all disabled>Depositar tudo</button>
+            <button type="button" class="btn" data-bag-put-one disabled>Depositar 1</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    let chestSel = -1;
+    let bagSel = -1;
+    const chestTiles = Array.from(body.querySelectorAll<HTMLElement>('[data-chest-slot]'));
+    const bagTiles = Array.from(body.querySelectorAll<HTMLElement>('[data-bag-slot]'));
+    const takeAll = body.querySelector<HTMLButtonElement>('[data-ch-take-all]')!;
+    const takeOne = body.querySelector<HTMLButtonElement>('[data-ch-take-one]')!;
+    const splitBtn = body.querySelector<HTMLButtonElement>('[data-ch-split]')!;
+    const sortBtn = body.querySelector<HTMLButtonElement>('[data-ch-sort]')!;
+    const putAll = body.querySelector<HTMLButtonElement>('[data-bag-put-all]')!;
+    const putOne = body.querySelector<HTMLButtonElement>('[data-bag-put-one]')!;
+
+    const paint = () => {
+      for (const t of chestTiles) t.classList.toggle('mare-slot-picked', Number(t.dataset.chestSlot) === chestSel);
+      for (const t of bagTiles) t.classList.toggle('mare-slot-picked', Number(t.dataset.bagSlot) === bagSel);
+      const cs = chestSel >= 0 ? chest.slots[chestSel] : null;
+      const bs = bagSel >= 0 ? ctx.inventory.slots[bagSel] : null;
+      takeAll.disabled = !cs;
+      takeOne.disabled = !cs;
+      splitBtn.disabled = !cs || cs.durability !== undefined || cs.count < 2 || !chest.slots.includes(null);
+      putAll.disabled = !bs;
+      putOne.disabled = !bs;
+    };
+
+    for (const t of chestTiles) {
+      const idx = Number(t.dataset.chestSlot);
+      t.addEventListener('click', () => {
+        if (chestSel === idx) { chestSel = -1; paint(); return; }
+        if (chestSel >= 0 && chest.slots[chestSel]) {
+          const from = chestSel;
+          chestSel = -1;
+          ctx.onChestMove?.(chest.id, from, idx);
+          return;
+        }
+        if (chest.slots[idx]) { chestSel = idx; bagSel = -1; }
+        paint();
+      });
+    }
+    for (const t of bagTiles) {
+      const idx = Number(t.dataset.bagSlot);
+      t.addEventListener('click', () => {
+        bagSel = bagSel === idx ? -1 : ctx.inventory.slots[idx] ? idx : -1;
+        if (bagSel >= 0) chestSel = -1;
+        paint();
+      });
+    }
+
+    takeAll.addEventListener('click', () => { if (chestSel >= 0) ctx.onChestWithdraw?.(chest.id, chestSel); });
+    takeOne.addEventListener('click', () => { if (chestSel >= 0) ctx.onChestWithdraw?.(chest.id, chestSel, 1); });
+    splitBtn.addEventListener('click', () => { if (chestSel >= 0) ctx.onChestSplit?.(chest.id, chestSel); });
+    sortBtn.addEventListener('click', () => ctx.onChestSort?.(chest.id));
+    putAll.addEventListener('click', () => { if (bagSel >= 0) ctx.onChestDeposit?.(chest.id, bagSel); });
+    putOne.addEventListener('click', () => { if (bagSel >= 0) ctx.onChestDeposit?.(chest.id, bagSel, 1); });
+    paint();
   }
 
   private renderJournalTab(body: Element, ctx: PanelContext): void {

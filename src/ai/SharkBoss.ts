@@ -4,8 +4,17 @@ import type { EventBus } from '../core/EventBus';
 import type { RaftGrid } from '../raft/Grid';
 import type { RaftRenderer } from '../raft/RaftRenderer';
 import { getWaveHeight } from '../world/Ocean';
+import type { SharkSyncView } from '../net/CombatProtocol';
+import { shortestAngle } from '../net/PresenceProtocol';
 
 export type SharkState = 'PATROL' | 'TELEGRAPH' | 'BITING' | 'DISTRACTED' | 'REPELLED';
+
+export interface SerializedSharkBoss {
+  hp: number;
+  maxHp: number;
+  state: SharkState;
+  resolved: boolean;
+}
 
 /**
  * Chefe B01: Mandíbula Branca.
@@ -244,5 +253,81 @@ export class SharkBoss {
     }
     this.position.y = waveY;
     this.mesh.position.copy(this.position);
+  }
+
+  serialize(): SerializedSharkBoss {
+    return {
+      hp: this.hp,
+      maxHp: this.maxHp,
+      state: this.state,
+      resolved: this.resolved,
+    };
+  }
+
+  restore(data?: Partial<SerializedSharkBoss>): void {
+    this.warningRing.visible = false;
+    this.targetKey = null;
+    this.baitPos = null;
+    this.maxHp = typeof data?.maxHp === 'number' && data.maxHp > 0 ? data.maxHp : 100;
+    this.hp = typeof data?.hp === 'number' ? Math.max(0, Math.min(this.maxHp, data.hp)) : this.maxHp;
+    this.resolved = Boolean(data?.resolved);
+    this.state = data?.state === 'REPELLED' ? 'REPELLED' : 'PATROL';
+    this.stateTimer = 0;
+    this.attackCooldown = 28;
+  }
+
+  /** Ajusta vida máxima conforme número de jogadores sem reduzir HP atual em combate. */
+  setPlayerCount(players: number): void {
+    const targetMax = Math.round(100 * (1 + 0.55 * Math.max(0, players - 1)));
+    const wasFull = this.hp >= this.maxHp;
+    this.maxHp = targetMax;
+    if (wasFull && this.state === 'PATROL') {
+      this.hp = targetMax;
+    }
+  }
+
+  getNetworkSnapshot(): SharkSyncView {
+    const round = (n: number) => Math.round(n * 100) / 100;
+    return {
+      x: round(this.position.x),
+      y: round(this.position.y),
+      z: round(this.position.z),
+      yaw: Math.atan2(Math.sin(this.mesh.rotation.y), Math.cos(this.mesh.rotation.y)),
+      hp: this.hp,
+      maxHp: this.maxHp,
+      state: this.state,
+      resolved: this.resolved,
+      ...(this.warningRing.visible
+        ? { warningX: round(this.warningRing.position.x), warningZ: round(this.warningRing.position.z) }
+        : {}),
+    };
+  }
+
+  applyNetworkSnapshot(snap: SharkSyncView, dt: number, timeSec: number): void {
+    const blend = this.position.distanceToSquared(new THREE.Vector3(snap.x, snap.y, snap.z)) > 100
+      ? 1
+      : 1 - Math.exp(-Math.min(0.1, dt) * 12);
+    this.position.x += (snap.x - this.position.x) * blend;
+    this.position.y += (snap.y - this.position.y) * blend;
+    this.position.z += (snap.z - this.position.z) * blend;
+    this.mesh.position.copy(this.position);
+    this.mesh.rotation.y += shortestAngle(this.mesh.rotation.y, snap.yaw) * blend;
+    this.mesh.visible = true;
+    this.hp = snap.hp;
+    this.maxHp = snap.maxHp;
+    this.state = snap.state;
+    this.resolved = snap.resolved;
+
+    const attacking = snap.state === 'TELEGRAPH' || snap.state === 'BITING';
+    this.tailMesh.rotation.y = Math.sin(timeSec * (attacking ? 9 : this.isPhase2() ? 8 : 5)) * (attacking ? 0.48 : 0.34);
+    this.mesh.rotation.z = Math.sin(timeSec * (attacking ? 6 : 3)) * (attacking ? 0.075 : 0.035);
+
+    if (snap.warningX !== undefined && snap.warningZ !== undefined) {
+      this.warningRing.visible = true;
+      this.warningRing.position.set(snap.warningX, snap.y + 0.14, snap.warningZ);
+      this.warningRing.scale.setScalar(1 + Math.sin(timeSec * 12) * 0.14);
+    } else {
+      this.warningRing.visible = false;
+    }
   }
 }

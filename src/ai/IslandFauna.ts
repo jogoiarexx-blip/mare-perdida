@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import {SeededRng} from '../core/SeededRng';
 import {islandHeight,type IslandSpec} from '../world/ChunkLayout';
 import {combine} from '../render/DetailGeometry';
+import type { FaunaSyncView } from '../net/CombatProtocol';
+import { shortestAngle } from '../net/PresenceProtocol';
 
 export type AnimalKind='caranguejo'|'javali';
 export type AnimalState='patrulha'|'persegue'|'prepara'|'recupera'|'retorna'|'morto';
@@ -138,6 +140,53 @@ export class IslandFauna {
     const d=this.dead.get(id),a=this.actors.find(v=>v.def.id===id);
     if(!d||d.claimed||!a?.bag.visible)return false;
     d.claimed=true;a.bag.visible=false;return true;
+  }
+  getNetworkSnapshot(): FaunaSyncView[] {
+    const r = (n: number) => Math.round(n * 100) / 100;
+    return this.actors.map((a) => ({
+      id: a.def.id,
+      kind: a.def.kind,
+      x: r(a.mesh.position.x),
+      y: r(a.mesh.position.y),
+      z: r(a.mesh.position.z),
+      yaw: Math.atan2(Math.sin(a.mesh.rotation.y), Math.cos(a.mesh.rotation.y)),
+      hp: a.hp,
+      state: a.state,
+      bagVisible: a.bag.visible,
+    }));
+  }
+  applyNetworkSnapshot(list: readonly FaunaSyncView[], dt: number): void {
+    const ids = new Set(list.map((v) => v.id));
+    for (let i = this.actors.length - 1; i >= 0; i--) {
+      if (!ids.has(this.actors[i].def.id)) {
+        this.group.remove(this.actors[i].mesh, this.actors[i].bag);
+        this.actors.splice(i, 1);
+      }
+    }
+    const blend = 1 - Math.exp(-Math.min(0.1, dt) * 14);
+    for (const v of list) {
+      let a = this.actors.find((x) => x.def.id === v.id);
+      if (!a) {
+        const mesh = new THREE.Mesh(v.kind === 'caranguejo' ? this.crabGeo : this.boarGeo, this.normal[v.kind]);
+        const bag = new THREE.Mesh(this.bagGeo, this.bagMat);
+        mesh.position.set(v.x, v.y, v.z);
+        bag.position.set(v.x, v.y + 0.12, v.z);
+        this.group.add(mesh, bag);
+        a = { def: { id: v.id, kind: v.kind, x: v.x, y: v.y, z: v.z }, mesh, bag, hp: v.hp, state: v.state, timer: 0, angle: 0 };
+        this.actors.push(a);
+      }
+      a.hp = v.hp;
+      a.state = v.state;
+      a.mesh.position.x += (v.x - a.mesh.position.x) * blend;
+      a.mesh.position.y += (v.y - a.mesh.position.y) * blend;
+      a.mesh.position.z += (v.z - a.mesh.position.z) * blend;
+      a.mesh.rotation.y += shortestAngle(a.mesh.rotation.y, v.yaw) * blend;
+      a.mesh.rotation.z = v.state === 'morto' ? Math.PI / 2 : 0;
+      a.mesh.material = v.state === 'prepara' ? this.alertMat : this.normal[v.kind];
+      a.mesh.visible = v.state !== 'morto' || !v.bagVisible;
+      a.bag.visible = v.bagVisible;
+      a.bag.position.set(v.x, v.y + 0.12, v.z);
+    }
   }
   dispose(){this.clear();this.crabGeo.dispose();this.boarGeo.dispose();this.bagGeo.dispose();this.bagMat.dispose();this.normal.caranguejo.dispose();this.normal.javali.dispose();this.alertMat.dispose();}
 }

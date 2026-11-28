@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { chunkAt,chunkKey,chunkRadius,desiredChunks,islandForChunk,islandHeight,islandBiome,type IslandSpec } from './ChunkLayout';
 import { palmCrown,ruinGeometry,vegetationLod,coastalRock } from './IslandGeometry';
-import {validResourceId,blocksResourceMovement,type IslandResource,type ResourceKind} from './IslandResources';
+import {validResourceId,blocksResourceMovement,resourcesForIsland,type IslandResource,type ResourceKind} from './IslandResources';
 
 import {prepareChunk,terrainFromPayload,type ChunkPayload,type ChunkResponse} from './ChunkPayload';
 import type {ChunkCoord} from './ChunkLayout';
@@ -153,6 +153,60 @@ export class ChunkManager {
       }
     }
     return false;
+  }
+  harvestResourceById(
+    id: string,
+    x: number,
+    z: number,
+    y: number,
+    hasAxe: boolean
+  ): { ok: boolean; loot: ReadonlyArray<{ itemId: string; count: number }>; usesAxe: boolean; reason?: string } {
+    if (!validResourceId(id) || this.depleted.has(id)) {
+      return { ok: false, loot: [], usesAxe: false, reason: 'Recurso já coletado.' };
+    }
+    const parts = id.split(':');
+    const cx = Number(parts[1]), cz = Number(parts[2]);
+    const loaded = this.chunks.get(chunkKey(cx, cz))?.island;
+    const resources = loaded?.resources ?? (() => {
+      const spec = islandForChunk(this.seed, cx, cz);
+      return spec ? resourcesForIsland(spec) : [];
+    })();
+    const node = resources.find((n) => n.id === id);
+    if (!node) return { ok: false, loot: [], usesAxe: false, reason: 'Recurso não encontrado.' };
+    if (Math.hypot(node.x - x, node.z - z) > 3.0 || Math.abs(node.y - y) > 2.4) {
+      return { ok: false, loot: [], usesAxe: false, reason: 'Aproxime-se do recurso.' };
+    }
+    const usesAxe = node.kind === 'palm';
+    if (usesAxe && !hasAxe) {
+      return { ok: false, loot: [], usesAxe: false, reason: 'Requer Machado de pedra.' };
+    }
+    return { ok: true, loot: node.loot, usesAxe };
+  }
+  markDepleted(id: string): boolean {
+    if (this.depleted.has(id)) return false;
+    this.depleted.add(id);
+    for (const c of this.chunks.values()) {
+      const v = c.island;
+      if (v?.resources.some((n) => n.id === id)) {
+        this.refreshResources(v);
+        break;
+      }
+    }
+    return true;
+  }
+  applyNetworkDepleted(ids: readonly string[]): void {
+    let changed = false;
+    for (const id of ids) {
+      if (validResourceId(id) && !this.depleted.has(id)) {
+        this.depleted.add(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      for (const c of this.chunks.values()) {
+        if (c.island) this.refreshResources(c.island);
+      }
+    }
   }
   blocksMovement(x:number,z:number,y:number,fromX:number,fromZ:number):boolean{
     const {cx,cz}=chunkAt(x,z);const v=this.chunks.get(chunkKey(cx,cz))?.island;

@@ -54,5 +54,24 @@ export class DiveWorld{
  }
  nearest(x:number,y:number,z:number):DiveNode|null{let best:DiveNode|null=null,dist=9;for(const t of this.tiles.values())for(const n of t.nodes){if(this.used.has(n.id))continue;const d=(x-n.x)**2+(y-n.y-.4)**2+(z-n.z)**2;if(d<dist){dist=d;best=n;}}return best;}
  collect(id:string):boolean{if(this.used.has(id))return false;for(const t of this.tiles.values())if(t.nodes.some(n=>n.id===id)){this.used.add(id);const m=t.meshes.get(id);if(m)t.root.remove(m);t.meshes.delete(id);return true;}return false;}
+ inspectNodeAt(id:string,x:number,y:number,z:number):{ok:boolean;loot:ReadonlyArray<{itemId:string;count:number}>;reason?:string}{
+  if(!validDiveId(id)||this.used.has(id))return {ok:false,loot:[],reason:'Recurso submerso já coletado.'};
+  const parts=id.split(':');const tx=Number(parts[1]),tz=Number(parts[2]);
+  const loaded=this.tiles.get(tx+':'+tz);
+  const nodes=loaded?loaded.nodes:diveNodes(this.seed,tx,tz);
+  const node=nodes.find(n=>n.id===id);
+  if(!node)return {ok:false,loot:[],reason:'Recurso submerso não encontrado.'};
+  if((x-node.x)**2+(y-node.y-.4)**2+(z-node.z)**2>12)return {ok:false,loot:[],reason:'Aproxime-se do recurso submerso.'};
+  return {ok:true,loot:node.loot};
+ }
+ markUsed(id:string):boolean{
+  if(this.used.has(id))return false;
+  this.used.add(id);
+  for(const t of this.tiles.values()){const m=t.meshes.get(id);if(m){t.root.remove(m);t.meshes.delete(id);break;}}
+  return true;
+ }
+ applyNetworkUsed(ids:readonly string[]):void{
+  for(const id of ids){if(validDiveId(id)&&!this.used.has(id))this.markUsed(id);}
+ }
  dispose(){this.clear();this.floorMat.dispose();this.algae.dispose();this.rock.dispose();this.wreck.dispose();this.coral.dispose();this.coralMat.dispose();this.hull.dispose();this.rareChest.dispose();this.rareMat.dispose();for(const m of Object.values(this.mats))m.dispose();}
 }

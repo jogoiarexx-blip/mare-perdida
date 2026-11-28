@@ -1,16 +1,38 @@
 import { validDiveId } from '../world/DiveLayout';
-import { validAnimalDelta,type AnimalDelta } from '../ai/IslandFauna';
+import { validAnimalDelta, type AnimalDelta } from '../ai/IslandFauna';
 import { validDiscoveredChunk } from '../world/Navigation';
 import { validResourceId } from '../world/IslandResources';
 import type { SerializedInventory } from '../player/Inventory';
 import type { SurvivalState } from '../player/Survival';
 import type { SerializedRaftGrid } from '../raft/Grid';
 import type { SerializedQuestEngine } from '../quests/QuestEngine';
+import type { SerializedSharkBoss } from '../ai/SharkBoss';
 
-export const SAVE_SCHEMA_VERSION = 1;
+export const SAVE_SCHEMA_VERSION = 2;
+
+export type SaveScope = 'solo' | 'coop';
+
+export type SaveSlotId =
+  | 'slot_a'
+  | 'slot_b'
+  | 'checkpoint'
+  | 'coop_slot_a'
+  | 'coop_slot_b'
+  | 'coop_checkpoint';
+
+export interface CoopPeerSaveState {
+  inventory: SerializedInventory;
+  position: {
+    x: number;
+    y: number;
+    z: number;
+  };
+  survival?: SurvivalState;
+}
 
 export interface WorldSaveData {
   schemaVersion: number;
+  mode?: SaveScope;
   worldId: string;
   seed: number;
   epoch: number;
@@ -36,9 +58,11 @@ export interface WorldSaveData {
   raft: SerializedRaftGrid;
   quests: SerializedQuestEngine;
   depletedIslandResources?: string[];
-  discoveredChunks?:string[];
-  animalDeltas?:AnimalDelta[];
-  depletedDiveResources?:string[];
+  discoveredChunks?: string[];
+  animalDeltas?: AnimalDelta[];
+  depletedDiveResources?: string[];
+  bossState?: SerializedSharkBoss;
+  coopPeers?: Record<string, CoopPeerSaveState>;
   worldFlags: {
     wreckLooted: boolean;
     buoyInspected: boolean;
@@ -47,7 +71,7 @@ export interface WorldSaveData {
 }
 
 export interface StoredSlotEnvelope {
-  slotId: 'slot_a' | 'slot_b' | 'checkpoint';
+  slotId: SaveSlotId;
   hash: string;
   payload: WorldSaveData;
 }
@@ -101,29 +125,96 @@ export function computeSaveHash(data: WorldSaveData): string {
 export function validateSaveData(raw: unknown): raw is WorldSaveData {
   if (!raw || typeof raw !== 'object') return false;
   const obj = raw as Partial<WorldSaveData>;
-  return (
-    typeof obj.schemaVersion === 'number' &&
-    obj.schemaVersion === SAVE_SCHEMA_VERSION &&
-    typeof obj.worldId === 'string' &&
-    typeof obj.seed === 'number' &&
-    Boolean(obj.clock) &&
-    Boolean(obj.inventory) &&
-    Boolean(obj.survival) &&
-    Boolean(obj.raft) &&
-    Array.isArray(obj.raft?.foundations) &&
-    Boolean(obj.quests) &&
-    (obj.depletedIslandResources===undefined || (Array.isArray(obj.depletedIslandResources) && obj.depletedIslandResources.every(validResourceId))) &&
-    (obj.discoveredChunks===undefined||(Array.isArray(obj.discoveredChunks)&&obj.discoveredChunks.every(validDiscoveredChunk))) &&
-    (obj.animalDeltas===undefined||(Array.isArray(obj.animalDeltas)&&obj.animalDeltas.every(validAnimalDelta))) &&
-    (obj.depletedDiveResources===undefined||(Array.isArray(obj.depletedDiveResources)&&obj.depletedDiveResources.every(validDiveId)))
-  );
+  if (
+    typeof obj.schemaVersion !== 'number' ||
+    (obj.schemaVersion !== 1 && obj.schemaVersion !== SAVE_SCHEMA_VERSION)
+  ) {
+    return false;
+  }
+  if (obj.mode !== undefined && obj.mode !== 'solo' && obj.mode !== 'coop') return false;
+  if (
+    typeof obj.worldId !== 'string' ||
+    typeof obj.seed !== 'number' ||
+    !obj.clock ||
+    !obj.inventory ||
+    !obj.survival ||
+    !obj.raft ||
+    !Array.isArray(obj.raft.foundations) ||
+    !obj.quests
+  ) {
+    return false;
+  }
+  if (
+    obj.depletedIslandResources !== undefined &&
+    (!Array.isArray(obj.depletedIslandResources) || !obj.depletedIslandResources.every(validResourceId))
+  ) {
+    return false;
+  }
+  if (
+    obj.discoveredChunks !== undefined &&
+    (!Array.isArray(obj.discoveredChunks) || !obj.discoveredChunks.every(validDiscoveredChunk))
+  ) {
+    return false;
+  }
+  if (
+    obj.animalDeltas !== undefined &&
+    (!Array.isArray(obj.animalDeltas) || !obj.animalDeltas.every(validAnimalDelta))
+  ) {
+    return false;
+  }
+  if (
+    obj.depletedDiveResources !== undefined &&
+    (!Array.isArray(obj.depletedDiveResources) || !obj.depletedDiveResources.every(validDiveId))
+  ) {
+    return false;
+  }
+  if (obj.coopPeers !== undefined) {
+    if (!obj.coopPeers || typeof obj.coopPeers !== 'object' || Array.isArray(obj.coopPeers)) return false;
+    for (const peer of Object.values(obj.coopPeers)) {
+      if (
+        !peer ||
+        typeof peer !== 'object' ||
+        !peer.inventory ||
+        !Array.isArray(peer.inventory.slots) ||
+        !peer.position ||
+        typeof peer.position.x !== 'number' ||
+        typeof peer.position.y !== 'number' ||
+        typeof peer.position.z !== 'number'
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 /**
- * Persistência IndexedDB com dois slots rotativos A/B, checkpoint de chefe e export/import JSON.
+ * Migra saves antigos (schemaVersion 1) para a versão atual sem perda de dados.
+ */
+export function migrateSaveData(raw: unknown): WorldSaveData | null {
+  if (!validateSaveData(raw)) return null;
+  if (raw.schemaVersion === SAVE_SCHEMA_VERSION) {
+    return {
+      ...raw,
+      mode: raw.mode ?? 'solo',
+    };
+  }
+  return {
+    ...raw,
+    schemaVersion: SAVE_SCHEMA_VERSION,
+    mode: raw.mode ?? 'solo',
+  };
+}
+
+/**
+ * Persistência IndexedDB com slots rotativos A/B separados para Solo e Cooperativo,
+ * checkpoint automático e recuperação de saves corrompidos.
  */
 export class SaveStore {
-  private nextSlot: 'slot_a' | 'slot_b' = 'slot_a';
+  private nextSlot: Record<SaveScope, 'a' | 'b'> = {
+    solo: 'a',
+    coop: 'a',
+  };
 
   private openDb(): Promise<IDBDatabase> {
     return new Promise((resolve, reject) => {
@@ -143,14 +234,22 @@ export class SaveStore {
     });
   }
 
-  async saveRotating(data: WorldSaveData): Promise<'slot_a' | 'slot_b'> {
-    const slotId = this.nextSlot;
-    this.nextSlot = slotId === 'slot_a' ? 'slot_b' : 'slot_a';
-    await this.writeSlot(slotId, data);
+  private slotNames(scope: SaveScope): { a: SaveSlotId; b: SaveSlotId; checkpoint: SaveSlotId } {
+    return scope === 'coop'
+      ? { a: 'coop_slot_a', b: 'coop_slot_b', checkpoint: 'coop_checkpoint' }
+      : { a: 'slot_a', b: 'slot_b', checkpoint: 'checkpoint' };
+  }
+
+  async saveRotating(data: WorldSaveData, scope: SaveScope = data.mode ?? 'solo'): Promise<SaveSlotId> {
+    const names = this.slotNames(scope);
+    const turn = this.nextSlot[scope];
+    this.nextSlot[scope] = turn === 'a' ? 'b' : 'a';
+    const slotId = turn === 'a' ? names.a : names.b;
+    await this.writeSlot(slotId, { ...data, mode: scope });
     return slotId;
   }
 
-  async writeSlot(slotId: StoredSlotEnvelope['slotId'], data: WorldSaveData): Promise<void> {
+  async writeSlot(slotId: SaveSlotId, data: WorldSaveData): Promise<void> {
     const db = await this.openDb();
     try {
       const envelope: StoredSlotEnvelope = {
@@ -169,7 +268,7 @@ export class SaveStore {
     }
   }
 
-  async readRawSlot(slotId: StoredSlotEnvelope['slotId']): Promise<StoredSlotEnvelope | null> {
+  async readRawSlot(slotId: SaveSlotId): Promise<StoredSlotEnvelope | null> {
     const db = await this.openDb();
     try {
       return await new Promise<StoredSlotEnvelope | null>((resolve, reject) => {
@@ -184,32 +283,49 @@ export class SaveStore {
   }
 
   /**
-   * Lê os slots rotativos ordenados do mais recente ao mais antigo e retorna o primeiro íntegro.
+   * Lê os slots rotativos do escopo (solo ou coop) ordenados do mais recente ao mais antigo,
+   * retornando o primeiro íntegro (com fallback automático para checkpoint).
    */
-  async loadLatestValid(): Promise<{ data: WorldSaveData; slotId: string; recoveredFromCorruption: boolean } | null> {
-    const candidates = (await Promise.all([this.readRawSlot('slot_a'), this.readRawSlot('slot_b')])).filter(
+  async loadLatestValid(
+    scope: SaveScope = 'solo'
+  ): Promise<{ data: WorldSaveData; slotId: string; recoveredFromCorruption: boolean } | null> {
+    const names = this.slotNames(scope);
+    const candidates = (await Promise.all([this.readRawSlot(names.a), this.readRawSlot(names.b)])).filter(
       (e): e is StoredSlotEnvelope => e !== null
     );
 
-    if (candidates.length === 0) return null;
+    if (candidates.length === 0) {
+      const cp = await this.readRawSlot(names.checkpoint);
+      if (cp && validateSaveData(cp.payload) && computeSaveHash(cp.payload) === cp.hash) {
+        const migrated = migrateSaveData(cp.payload);
+        if (migrated) return { data: migrated, slotId: names.checkpoint, recoveredFromCorruption: false };
+      }
+      return null;
+    }
 
     candidates.sort((a, b) => (b.payload?.clock?.tick ?? 0) - (a.payload?.clock?.tick ?? 0));
 
     let sawCorrupted = false;
     for (const env of candidates) {
       if (validateSaveData(env.payload) && computeSaveHash(env.payload) === env.hash) {
-        return {
-          data: env.payload,
-          slotId: env.slotId,
-          recoveredFromCorruption: sawCorrupted,
-        };
+        const migrated = migrateSaveData(env.payload);
+        if (migrated) {
+          return {
+            data: migrated,
+            slotId: env.slotId,
+            recoveredFromCorruption: sawCorrupted,
+          };
+        }
       }
       sawCorrupted = true;
     }
 
-    const cp = await this.readRawSlot('checkpoint');
+    const cp = await this.readRawSlot(names.checkpoint);
     if (cp && validateSaveData(cp.payload) && computeSaveHash(cp.payload) === cp.hash) {
-      return { data: cp.payload, slotId: 'checkpoint', recoveredFromCorruption: true };
+      const migrated = migrateSaveData(cp.payload);
+      if (migrated) {
+        return { data: migrated, slotId: names.checkpoint, recoveredFromCorruption: true };
+      }
     }
     return null;
   }
@@ -235,7 +351,11 @@ export class SaveStore {
       if (parsed.hash && computeSaveHash(parsed.payload) !== parsed.hash) {
         return { ok: false, error: 'Falha na verificação de integridade (hash divergente).' };
       }
-      return { ok: true, data: parsed.payload };
+      const migrated = migrateSaveData(parsed.payload);
+      if (!migrated) {
+        return { ok: false, error: 'Falha ao migrar versão do save.' };
+      }
+      return { ok: true, data: migrated };
     } catch {
       return { ok: false, error: 'JSON malformado ao importar save.' };
     }

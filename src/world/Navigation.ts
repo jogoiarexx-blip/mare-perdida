@@ -47,7 +47,18 @@ export class Discovery {
   get count(){return this.seen.size;}
 }
 /** Mapa norte para cima; só desenha ilhas dos setores visitados. */
-export function minimapSvg(seed:number,discovery:Discovery,x:number,z:number,raftX:number,raftZ:number,yaw:number,radar=false):string{
+export function minimapSvg(
+  seed:number,
+  discovery:Discovery,
+  x:number,
+  z:number,
+  raftX:number,
+  raftZ:number,
+  yaw:number,
+  radar=false,
+  partner?:{x:number;z:number}|null,
+  markers:ReadonlyArray<{owner:'host'|'guest';x:number;z:number}>=[]
+):string{
   const {cx,cz}=chunkAt(x,z),size=40;
   const originX=(cx-1)*CHUNK_SIZE,originZ=(cz-1)*CHUNK_SIZE;
   const px=(wx:number)=>(wx-originX)/CHUNK_SIZE*size;
@@ -65,6 +76,17 @@ export function minimapSvg(seed:number,discovery:Discovery,x:number,z:number,raf
   }
   const rx=px(raftX),rz=py(raftZ);
   if(rx>=0&&rx<=120&&rz>=0&&rz<=120)content+='<rect x="'+(rx-2).toFixed(1)+'" y="'+(rz-2).toFixed(1)+'" width="4" height="4" fill="#d8a15c"/>';
+  for(const mk of markers){
+    const mx=px(mk.x),my=py(mk.z);
+    if(mx>=0&&mx<=120&&my>=0&&my<=120){
+      const col=mk.owner==='host'?'#ffd166':'#7ef29a';
+      content+='<circle cx="'+mx.toFixed(1)+'" cy="'+my.toFixed(1)+'" r="2.6" fill="none" stroke="'+col+'" stroke-width="1.2"/>';
+    }
+  }
+  if(partner){
+    const ppx=px(partner.x),ppy=py(partner.z);
+    if(ppx>=0&&ppx<=120&&ppy>=0&&ppy<=120)content+='<circle cx="'+ppx.toFixed(1)+'" cy="'+ppy.toFixed(1)+'" r="2.8" fill="#61e8ff" stroke="#102534" stroke-width=".7"/>';
+  }
   content+='<path d="M0 -5 3 4 0 2 -3 4Z" fill="#f2faff" stroke="#122d3b" stroke-width=".6" transform="translate('+px(x).toFixed(1)+' '+py(z).toFixed(1)+') rotate('+headingDegrees(yaw).toFixed(0)+')"/>';
   return '<svg viewBox="0 0 120 120" role="img" aria-label="Minimapa dos setores explorados">'+content+'<text x="112" y="10" fill="#fff" font-size="8" text-anchor="middle">N</text></svg><small>'+discovery.count+' setores descobertos</small>';
 }

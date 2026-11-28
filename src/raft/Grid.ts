@@ -1,4 +1,5 @@
 import type { StructureKind } from '../data/recipes';
+import type { InventorySlot } from '../player/Inventory';
 
 export interface FoundationCell {
   gx: number;
@@ -26,6 +27,8 @@ export interface PlacedModule {
   planted?: boolean;
   watered?: boolean;
   storedItems?: Record<string, number>;
+  chestSlots?: Array<InventorySlot | null>;
+  chestRevision?: number;
   fuel?:number;
 }
 

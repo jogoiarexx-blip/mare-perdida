@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import {combine} from '../render/DetailGeometry';
 import {seabedHeight} from '../world/DiveLayout';
+import type { PredatorSyncView } from '../net/CombatProtocol';
+import { shortestAngle } from '../net/PresenceProtocol';
 export type PredatorKind='tubarao'|'moreia'|'agua_viva';
 export const PREDATORS={
  tubarao:{name:'Tubarão de recife',hp:60,damage:12,speed:3.2,reach:1.5,color:0x748f9c},
@@ -61,5 +63,33 @@ export class DivePredators{
  private nearest(p:THREE.Vector3,r:number){let best:Actor|undefined,d=r*r;for(const a of this.actors){const dist=a.mesh.position.distanceToSquared(p);if(a.state!=='dead'&&dist<d){d=dist;best=a;}}return best;}
  warning(p:THREE.Vector3){const a=this.nearest(p,5);return a?PREDATORS[a.kind].name+' · '+a.hp+' HP'+(a.state==='warn'?' — ataque iminente!':''):null;}
  strike(p:THREE.Vector3){const a=this.nearest(p,3.2);if(!a)return null;const name=PREDATORS[a.kind].name;if(this.cooldown>0)return {name,hp:a.hp,hit:false};this.cooldown=.55;a.hp=Math.max(0,a.hp-25);a.mesh.material=this.mats.get(a.kind)!;a.state=a.hp?'recover':'dead';a.timer=a.hp?.5:5;if(!a.hp)a.mesh.rotation.z=Math.PI/2;return {name,hp:a.hp,hit:true};}
+ getNetworkSnapshot():PredatorSyncView[]{
+  const r=(n:number)=>Math.round(n*100)/100;
+  return this.actors.filter(a=>a.mesh.visible).map(a=>({
+   kind:a.kind,x:r(a.mesh.position.x),y:r(a.mesh.position.y),z:r(a.mesh.position.z),
+   yaw:Math.atan2(Math.sin(a.mesh.rotation.y),Math.cos(a.mesh.rotation.y)),hp:a.hp,state:a.state
+  }));
+ }
+ applyNetworkSnapshot(list:readonly PredatorSyncView[],dt:number,low:boolean):void{
+  while(this.actors.length>list.length){const rem=this.actors.pop()!;this.group.remove(rem.mesh);}
+  const blend=1-Math.exp(-Math.min(.1,dt)*14);
+  for(let i=0;i<list.length;i++){
+   const v=list[i];let a=this.actors[i];
+   if(!a||a.kind!==v.kind){
+    if(a)this.group.remove(a.mesh);
+    const mesh=new THREE.Mesh(this.geo.get(v.kind)![low?1:0],this.mats.get(v.kind)!);
+    mesh.position.set(v.x,v.y,v.z);this.group.add(mesh);
+    a={kind:v.kind,mesh,hp:v.hp,home:new THREE.Vector3(v.x,v.y,v.z),phase:i,timer:0,state:v.state};
+    this.actors[i]=a;
+   }
+   a.hp=v.hp;a.state=v.state;
+   a.mesh.visible=v.state!=='dead';
+   a.mesh.position.x+=(v.x-a.mesh.position.x)*blend;
+   a.mesh.position.y+=(v.y-a.mesh.position.y)*blend;
+   a.mesh.position.z+=(v.z-a.mesh.position.z)*blend;
+   a.mesh.rotation.y+=shortestAngle(a.mesh.rotation.y,v.yaw)*blend;
+   a.mesh.material=v.state==='warn'?this.alert:this.mats.get(v.kind)!;
+  }
+ }
  dispose(){this.reset();for(const gs of this.geo.values())for(const g of gs)g.dispose();for(const m of this.mats.values())m.dispose();this.alert.dispose();}
 }
