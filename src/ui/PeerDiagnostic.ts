@@ -7,7 +7,18 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
   dialog.innerHTML = `
     <h2 id="p2p-title">Sala P2P — Maré Perdida</h2>
     <p>Gere um convite e envie a alguém de confiança. No outro navegador, cole o convite e gere uma resposta. Cole a resposta no primeiro navegador para conectar.</p>
-    <p>Conexão direta para dois jogadores. Compartilhe os códigos somente com pessoas de confiança. Entre no teste de movimento nos dois navegadores. Ambos coletam e constroem com mochilas individuais; o anfitrião controla a navegação. Sem salvamento cooperativo.</p>
+    <p style="font-size:0.85em;color:var(--muted);">Conexão P2P direta (STUN) sem servidor próprio; redes móveis ou NAT restritiva podem exigir um servidor TURN opcional.</p>
+    <details style="margin:6px 0;font-size:0.85em;">
+      <summary style="cursor:pointer;">TURN opcional (para redes restritivas)</summary>
+      <div style="display:grid;gap:4px;margin-top:6px;">
+        <input id="p2p-turn-url" placeholder="turn:seu-servidor.com:3478" aria-label="URL TURN">
+        <div style="display:flex;gap:6px;">
+          <input id="p2p-turn-user" placeholder="Usuário temporário" aria-label="Usuário TURN" style="flex:1">
+          <input id="p2p-turn-cred" type="password" placeholder="Credencial" aria-label="Credencial TURN" style="flex:1">
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;"><input type="checkbox" id="p2p-relay-only"> Forçar relay TURN</label>
+      </div>
+    </details>
     <label for="p2p-input">Código recebido</label>
     <textarea id="p2p-input" rows="2" maxlength="16384" spellcheck="false"></textarea>
     <div class="p2p-actions">
@@ -44,7 +55,8 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
   };
   const metrics=(h:PeerHealth)=>{
     const names={waiting:'Aguardando',connected:'Conectado',interrupted:'Reconectando',closed:'Desconectado',failed:'Falhou'};
-    health.textContent=names[h.state]+' · RTT: '+(h.rtt===null?'—':h.rtt+' ms')+' · Variação: '+(h.jitter===null?'—':h.jitter+' ms')+' · Testes respondidos: '+h.received+'/'+h.sent+' · Sem resposta: '+h.timeouts;
+    const qual=h.instability==='instavel'?'instável':h.instability==='oscilando'?'oscilando':'estável';
+    health.textContent=`${names[h.state]} (${qual}) · RTT: ${h.rtt===null?'—':h.rtt+' ms'} · Variação: ${h.jitter===null?'—':h.jitter+' ms'} · Respondidos: ${h.received}/${h.sent} · Perdas: ${h.timeouts}`;
     chat.disabled=button('send').disabled=button('ping').disabled=h.state!=='connected';
     button('play').disabled=!onPlay||!link?.presenceReady;
   };
@@ -83,7 +95,19 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
         metrics({state:'waiting',rtt:null,jitter:null,sent:0,received:0,timeouts:0});
         output.value = '';
         log.replaceChildren();
-        link = new PeerLink(message=>{if(token===generation)report(message);},h=>{if(token===generation)metrics(h);},message=>{if(token===generation)append('Parceiro',message);});
+        const turnUrl = dialog.querySelector<HTMLInputElement>('#p2p-turn-url')?.value.trim();
+        const turnUser = dialog.querySelector<HTMLInputElement>('#p2p-turn-user')?.value.trim();
+        const turnCred = dialog.querySelector<HTMLInputElement>('#p2p-turn-cred')?.value.trim();
+        const relayOnly = Boolean(dialog.querySelector<HTMLInputElement>('#p2p-relay-only')?.checked);
+        const iceServers: RTCIceServer[] = turnUrl
+          ? [{ urls: turnUrl, ...(turnUser ? { username: turnUser } : {}), ...(turnCred ? { credential: turnCred } : {}) }]
+          : [];
+        link = new PeerLink(
+          message=>{if(token===generation)report(message);},
+          h=>{if(token===generation)metrics(h);},
+          message=>{if(token===generation)append('Parceiro',message);},
+          { iceServers, relayOnly }
+        );
         const code = kind === 'offer' ? await link.offer() : await link.answer(input.value);
         if (current !== operation) return;
         output.value = code;

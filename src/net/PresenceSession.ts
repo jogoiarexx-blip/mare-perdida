@@ -48,19 +48,27 @@ export class PresenceSession {
   private combatOk = true;
   private combatReason: string | undefined = undefined;
   private combatTimer = 1;
+  private pendingCombatCmd: { seq: number; actionId: string; command: CombatAction; sentAt: number; retries: number } | null = null;
   private exploreRequests: ExploreRequest[] = [];
   private pendingExplore: ExploreState | null = null;
+  private pendingExploreCmd: { seq: number; actionId: string; command: ExploreAction; sentAt: number; retries: number } | null = null;
   private exploreAck = -1;
   private exploreAckActionId: string | undefined = undefined;
   private exploreOk = true;
   private exploreReason: string | undefined = undefined;
   private exploreTimer = 1;
+  private sentExploreSig = '';
+  private fullExploreTimer = 4;
+  private sentEconomySig = '';
+  private fullEconomyTimer = 3;
 
   requestExplore(command: ExploreAction): boolean {
     if (this.host || !this.link.presenceReady) return false;
     const seq = ++this.worldSeq;
     const actionId = `exp_${seq}_${++this.actionCounter}`;
-    return this.link.sendWorld({ v: 1, type: 'exploreRequest', seq, actionId, command });
+    if (!this.link.sendWorld({ v: 1, type: 'exploreRequest', seq, actionId, command }, true)) return false;
+    this.pendingExploreCmd = { seq, actionId, command, sentAt: performance.now(), retries: 0 };
+    return true;
   }
 
   takeExploreRequests(): ExploreRequest[] {
@@ -78,7 +86,37 @@ export class PresenceSession {
   takeExploreState(): ExploreState | null {
     const p = this.pendingExplore;
     this.pendingExplore = null;
+    if (p && this.pendingExploreCmd && ((p.actionId && p.actionId === this.pendingExploreCmd.actionId) || p.ack >= this.pendingExploreCmd.seq)) {
+      this.pendingExploreCmd = null;
+    }
     return p;
+  }
+
+  pollCriticalRetries(): void {
+    if (this.host || !this.link.presenceReady) return;
+    const now = performance.now();
+    if (this.pendingCombatCmd && now - this.pendingCombatCmd.sentAt >= RESEND_INTERVAL_MS) {
+      if (this.pendingCombatCmd.retries >= MAX_RESENDS) {
+        this.pendingCombatCmd = null;
+      } else {
+        const seq = ++this.worldSeq;
+        this.pendingCombatCmd.seq = seq;
+        this.pendingCombatCmd.sentAt = now;
+        this.pendingCombatCmd.retries += 1;
+        this.link.sendWorld({ v: 1, type: 'combatRequest', seq, actionId: this.pendingCombatCmd.actionId, command: this.pendingCombatCmd.command }, true);
+      }
+    }
+    if (this.pendingExploreCmd && now - this.pendingExploreCmd.sentAt >= RESEND_INTERVAL_MS) {
+      if (this.pendingExploreCmd.retries >= MAX_RESENDS) {
+        this.pendingExploreCmd = null;
+      } else {
+        const seq = ++this.worldSeq;
+        this.pendingExploreCmd.seq = seq;
+        this.pendingExploreCmd.sentAt = now;
+        this.pendingExploreCmd.retries += 1;
+        this.link.sendWorld({ v: 1, type: 'exploreRequest', seq, actionId: this.pendingExploreCmd.actionId, command: this.pendingExploreCmd.command }, true);
+      }
+    }
   }
 
   broadcastExplore(
@@ -92,7 +130,10 @@ export class PresenceSession {
   ): void {
     if (!this.host || !this.link.presenceReady) return;
     this.exploreTimer += dt;
+    this.fullExploreTimer += dt;
     if (this.exploreTimer < 0.5) return;
+    const sig = JSON.stringify([discoveredChunks.length, depletedIsland.length, depletedDive.length, lootedPois, markers, quests.xp, Object.values(quests.states).map((s) => s.status)]);
+    if (sig === this.sentExploreSig && this.fullExploreTimer < 3) return;
     const packet: ExploreState = {
       v: 1,
       type: 'exploreState',
@@ -108,8 +149,10 @@ export class PresenceSession {
       markers,
       quests,
     };
-    if (this.link.sendWorld(packet)) {
+    if (this.link.sendWorld(packet, sig !== this.sentExploreSig)) {
       this.exploreTimer = 0;
+      this.fullExploreTimer = 0;
+      this.sentExploreSig = sig;
     }
   }
 
@@ -246,7 +289,10 @@ export class PresenceSession {
   ) {
     if (!this.host) return;
     this.economyTimer += dt;
+    this.fullEconomyTimer += dt;
     if (this.economyTimer < 0.25) return;
+    const sig = JSON.stringify([inventory.revision, floats.length, chests.map((c) => c.revision), partnerSlot?.itemId ?? null, this.economyAck]);
+    if (sig === this.sentEconomySig && this.fullEconomyTimer < 2.5) return;
     const packet: EconomyState = {
       v: 1,
       type: 'economyState',
@@ -260,8 +306,10 @@ export class PresenceSession {
       ok: this.economyOk,
       ...(this.economyReason ? { reason: this.economyReason } : {}),
     };
-    if (this.link.sendWorld(packet)) {
+    if (this.link.sendWorld(packet, sig !== this.sentEconomySig)) {
       this.economyTimer = 0;
+      this.fullEconomyTimer = 0;
+      this.sentEconomySig = sig;
     }
   }
 
@@ -368,9 +416,13 @@ export class PresenceSession {
   }
 
   get status() {
-    if (!this.link.presenceReady) return 'P2P · conexão interrompida';
+    const h = this.link.currentHealth;
+    if (h.state === 'interrupted') return 'P2P · reconectando automaticamente…';
+    if (!this.link.presenceReady) return 'P2P · conexão interrompida (use recuperação manual)';
+    const kbps = Math.round(((h.bytesPerSec ?? 0) / 1024) * 10) / 10;
+    const qual = h.instability ?? 'estavel';
     return this.online
-      ? 'P2P · ' + (this.host ? 'Anfitrião' : 'Convidado') + ' · 2/2 · ' + (this.link.latency ?? '—') + ' ms'
+      ? `P2P · ${this.host ? 'Anfitrião' : 'Convidado'} · 2/2 · ${h.rtt ?? '—'} ms · ${qual} · ${kbps} KB/s`
       : 'P2P · aguardando parceiro entrar';
   }
 

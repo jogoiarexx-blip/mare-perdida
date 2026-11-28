@@ -624,6 +624,7 @@ export class Game {
       }
       const retryMsg = peer.pollEconomyRetry();
       if (retryMsg) this.hud.pushToast(retryMsg, 'warn');
+      peer.pollCriticalRetries();
       const wasBusy=peer.economyBusy;
       const economy=peer.takeEconomy();if(economy){
         if(wasBusy&&!peer.economyBusy){this.hud.pushToast(economy.ok?'Ação confirmada pelo anfitrião.':(economy.reason??'Ação recusada: recurso, distância ou estoque inválido.'),economy.ok?'success':'warn');}
@@ -635,7 +636,13 @@ export class Game {
         }
         this.partnerEquippedSlot = economy.partnerSlot ?? null;
         const changed=!this.peerInventoryReady||economy.inventory.revision!==this.inventory.revision||chestChanged;
-        if(changed){const selected=this.inventory.selectedHotbar;this.inventory=Inventory.deserialize(economy.inventory);this.inventory.selectHotbar(selected);this.modals.refreshIfOpen(this.buildPanelContext());}
+        if(changed){
+          const selected=this.inventory.selectedHotbar;
+          this.inventory=Inventory.deserialize(economy.inventory);
+          this.inventory.selectHotbar(selected);
+          this.modals.refreshIfOpen(this.buildPanelContext());
+          try { sessionStorage.setItem('mare_coop_guest_inv_backup', JSON.stringify(economy.inventory)); } catch {}
+        }
         this.peerInventoryReady=true;
         this.sector.applyFloatViews(economy.floats,this.clock.elapsedSeconds,this.weather.stormFactor);
       }

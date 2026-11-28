@@ -151,3 +151,12 @@
 - Bússola em coop exibe distância e rumo cardinal do companheiro; `minimapSvg` renderiza posição do parceiro (`#61e8ff`) e marcadores individuais (`KeyP` / `#ffd166` e `#7ef29a`).
 - Missões cooperativas (`QuestEngine`) sincronizadas com o convidado, liberando a aba `Diário` (`KeyJ`) no coop.
 - Validação em `tests/p2p-explore-v9.test.ts` (3 testes), `typecheck`, `vitest` (43 arquivos, 126 testes) e `vite build`. Teste manual em dois navegadores reais segue pendente.
+
+
+### MP-P2P-V10 — conexão e recuperação
+- Reconexão automática (`restartIce` no anfitrião quando `connectionState === 'disconnected'`) com janela de 20 s e instruções claras de recuperação manual após falha definitiva.
+- Preservação do inventário: anfitrião mantém `guestInventory` + save rotativo `coop_slot_a/b`, e convidado grava backup local de sessão em `sessionStorage`.
+- Indicadores de ping, jitter, perdas, instabilidade (`estavel` / `oscilando` / `instavel`) e taxa de banda (`KB/s`) na Sala P2P e na bússola/HUD.
+- Reenvio automático de operações críticas (economia, combate e exploração), sincronização incremental por assinatura em `broadcastEconomy`/`broadcastExplore`, e `BandwidthLimiter` (60 KB/s por canal com prioridade para pacotes críticos).
+- Suporte a servidor TURN opcional em tempo de execução (`PeerDiagnostic.ts` + `PeerLink.ts`), sem prometer conexão universal apenas com STUN; arquitetura para até 4 jogadores e sinalização por código curto documentada em `docs/ADR-002-p2p-escala-turn.md`.
+- Validação em `tests/p2p-recovery-v10.test.ts` (2 testes), `typecheck`, `vitest` (44 arquivos, 128 testes) e `vite build`. Teste em redes distintas e via TURN real segue pendente.
