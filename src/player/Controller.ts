@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { survivorClothing, survivorHead, survivorArm, survivorLeg, survivorVest, survivorGear, survivorGlove } from '../render/DetailGeometry';
 import { cellKey, RaftGrid } from '../raft/Grid';
-import {upperFloor,architectureBlocks} from '../raft/Architecture';
+import {upperFloor,architectureBlocks,stairRampY} from '../raft/Architecture';
 import type { RaftRenderer } from '../raft/RaftRenderer';
 import { getWaveHeight } from '../world/Ocean';
 
@@ -154,10 +154,18 @@ export class PlayerController {
     const waveAfter=getWaveHeight(this.position.x,this.position.z,timeSec,stormFactor);
     const landSurface=landAfter!==null&&landAfter>waveAfter+.03?landAfter:null;
     const canLandOnDeck=onFoundation&&this.position.y>=deckTopY-.35;
-    const upper=upperFloor(grid,postCell.gx,postCell.gz);
+    const relY = this.position.y - raft.root.position.y;
+    const rampRelY = stairRampY(grid, raft.worldToLocalXZ(this.position.x, this.position.z, this.localA).x, raft.worldToLocalXZ(this.position.x, this.position.z, this.localA).y, relY);
+    const upper=upperFloor(grid,postCell.gx,postCell.gz, relY);
     const upperY=upper===null?null:raft.root.position.y+upper;
-    const onUpper=upperY!==null&&previousY>=upperY-.25;
-    const deckSurface=onUpper?upperY!:deckTopY;
+    const onUpper=upperY!==null&&previousY>=upperY-.45;
+    const deckSurface = rampRelY !== null ? raft.root.position.y + rampRelY : onUpper ? upperY! : deckTopY;
+    if (rampRelY !== null && !input.jump && this.velocity.y <= 0) {
+      this.position.y = deckSurface;
+      this.velocity.y = 0;
+      this.grounded = true;
+      this.onRaft = true;
+    }
     const floor=canLandOnDeck?Math.max(deckSurface,landSurface??-Infinity):landSurface;
     if(upperY!==null&&!onUpper&&this.velocity.y>0&&previousY+this.eyeHeight<=upperY-.16&&this.position.y+this.eyeHeight>upperY-.16){this.position.y=upperY-.16-this.eyeHeight;this.velocity.y=0;}
     if (floor!==null && this.position.y <= floor + .18 && this.velocity.y <= .8) {

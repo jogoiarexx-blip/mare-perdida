@@ -4,7 +4,7 @@ import { collectionNet, plantGeometry, grillGeometry, radioFace, roofGeometry, c
 import { cellKey, moduleKey, RaftGrid, type PlacedModule } from './Grid';
 import { getWaveHeight, getWaveNormal } from '../world/Ocean';
 import type { StructureKind } from '../data/recipes';
-import {isArchitecture} from './Architecture';
+import {isArchitecture, UPPER_Y} from './Architecture';
 
 /**
  * Renderização 3D da jangada, módulos instalados e ghost verde/vermelho de construção.
@@ -128,7 +128,7 @@ export class RaftRenderer {
         if (!template) { template = this.buildModuleMesh(mod); this.moduleTemplates.set(mod.kind,template); }
         grp = template.clone(true);
         grp.userData.kind = mod.kind;
-        grp.position.set(mod.gx * RaftGrid.CELL_SIZE, 0.2, mod.gz * RaftGrid.CELL_SIZE);
+        grp.position.set(mod.gx * RaftGrid.CELL_SIZE, 0.2 + (mod.level ?? 0) * UPPER_Y, mod.gz * RaftGrid.CELL_SIZE);
         grp.rotation.y = (mod.rotation * Math.PI) / 2;
         this.root.add(grp);
         this.moduleMeshes.set(key, grp);
@@ -238,6 +238,10 @@ export class RaftRenderer {
           for(let i=0;i<4;i++)panels.push(new THREE.BoxGeometry(.20,2.14,.09).translate(.105+i*.205,1.07,0));
           const leaf=new THREE.Mesh(combine(panels),woodMat);
           const knob=new THREE.Mesh(new THREE.SphereGeometry(.055,6,4),metalMat);knob.position.set(.73,1.04,-.08);hinge.add(leaf,knob);g.add(hinge);
+        } else if (mod.kind === 'janela') {
+          const shutter = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.86, 0.05), woodMat);
+          shutter.position.set(0, 1.32, 0.48);
+          g.add(shutter);
         }
         break;
       }
@@ -349,35 +353,113 @@ export class RaftRenderer {
         g.add(chest, band,new THREE.Mesh(chestHardware(),metalMat));
         break;
       }
+      case 'varanda': {
+        const parts: THREE.BufferGeometry[] = [];
+        for (const x of [-0.43, 0.43]) for (const z of [-0.43, 0.43]) parts.push(new THREE.BoxGeometry(0.08, 2.25, 0.08).translate(x, 1.125, z));
+        parts.push(new THREE.BoxGeometry(0.98, 0.14, 0.98).translate(0, 2.33, 0));
+        parts.push(new THREE.BoxGeometry(0.98, 0.08, 0.08).translate(0, 3.3, 0.45));
+        for (const x of [-0.44, 0.44]) parts.push(new THREE.BoxGeometry(0.08, 0.96, 0.08).translate(x, 2.85, 0.45));
+        g.add(new THREE.Mesh(combine(parts), woodMat));
+        break;
+      }
+      case 'telhado_plano': {
+        const parts: THREE.BufferGeometry[] = [];
+        for (const x of [-0.43, 0.43]) for (const z of [-0.43, 0.43]) parts.push(new THREE.BoxGeometry(0.08, 2.25, 0.08).translate(x, 1.125, z));
+        parts.push(new THREE.BoxGeometry(1.0, 0.14, 1.0).translate(0, 2.34, 0));
+        g.add(new THREE.Mesh(combine(parts), woodMat));
+        break;
+      }
+      case 'reforco_estrutural': {
+        const parts: THREE.BufferGeometry[] = [];
+        for (const x of [-0.42, 0.42]) for (const z of [-0.42, 0.42]) parts.push(new THREE.BoxGeometry(0.11, 2.25, 0.11).translate(x, 1.125, z));
+        parts.push(new THREE.BoxGeometry(0.92, 0.1, 0.1).rotateZ(0.6).translate(0, 1.15, 0.42));
+        parts.push(new THREE.BoxGeometry(0.92, 0.1, 0.1).rotateZ(-0.6).translate(0, 1.15, -0.42));
+        g.add(new THREE.Mesh(combine(parts), metalMat));
+        break;
+      }
+      case 'estufa': {
+        const base = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.25, 0.86), woodMat);
+        base.position.y = 0.125;
+        const glass = new THREE.Mesh(
+          new THREE.BoxGeometry(0.82, 0.95, 0.82),
+          new THREE.MeshStandardMaterial({ color: 0xa8e6f0, transparent: true, opacity: 0.45, roughness: 0.2 })
+        );
+        glass.position.y = 0.72;
+        const sprout = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.42, 6), new THREE.MeshStandardMaterial({ color: 0x3ec45a }));
+        sprout.position.y = 0.48;
+        sprout.visible = false;
+        g.add(base, glass, sprout);
+        break;
+      }
+      case 'cozinha': {
+        const counter = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.82, 0.62), woodMat);
+        counter.position.y = 0.41;
+        const stove = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 0.46), metalMat);
+        stove.position.y = 0.88;
+        g.add(counter, stove);
+        break;
+      }
+      case 'deposito': {
+        const cab = new THREE.Mesh(new THREE.BoxGeometry(0.86, 1.35, 0.64), woodMat);
+        cab.position.y = 0.675;
+        const trim = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.12, 0.66), metalMat);
+        trim.position.y = 1.1;
+        g.add(cab, trim);
+        break;
+      }
+      case 'plataforma_mergulho': {
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.1, 1.35), woodMat);
+        board.position.set(0, 0.12, 0.45);
+        g.add(board);
+        break;
+      }
+      case 'mesa_navegacao': {
+        const table = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.76, 0.62), woodMat);
+        table.position.y = 0.38;
+        const chart = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.03, 0.44), clothMat);
+        chart.position.y = 0.78;
+        g.add(table, chart);
+        break;
+      }
+      case 'sala_maquinas': {
+        const housing = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.92, 0.82), metalMat);
+        housing.position.y = 0.46;
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.25, 8), metalMat);
+        pipe.position.set(0.25, 0.95, 0);
+        g.add(housing, pipe);
+        break;
+      }
     }
     return g;
   }
 
   syncDynamicModule(mod: PlacedModule): void {
-    const grp=this.moduleMeshes.get(moduleKey(mod.kind,mod.gx,mod.gz,mod.rotation));
+    const grp=this.moduleMeshes.get(moduleKey(mod.kind,mod.gx,mod.gz,mod.rotation,mod.level??0));
     if(grp)this.updateModuleVisual(grp,mod);
   }
 
   private updateModuleVisual(grp: THREE.Group, mod: PlacedModule): void {
     if(mod.kind==='porta'&&grp.children[1])grp.children[1].rotation.y=mod.active?-Math.PI/2:0;
+    if(mod.kind==='janela'&&grp.children[1])grp.children[1].position.y=mod.active?1.72:1.32;
     if(mod.kind==='farol_nav'&&grp.children[1])grp.children[1].visible=mod.active;
     if(mod.kind==='ancora'&&grp.children[1])grp.children[1].position.y=mod.active?-.38:.56;
     if (mod.kind === 'vela' && grp.children[1]) {
       grp.children[1].scale.y = mod.active ? 1.0 : 0.25;
     }
-    if (mod.kind === 'horta' && grp.children[2]) {
+    if ((mod.kind === 'horta' || mod.kind === 'estufa') && grp.children[2]) {
       grp.children[2].visible = Boolean(mod.planted);
       const scale = mod.readyCount > 0 ? 1.3 : 0.5 + mod.progress * 0.6;
       grp.children[2].scale.setScalar(scale);
     }
   }
 
-  showGhost(gx: number, gz: number, kind: StructureKind, valid: boolean, rotation: number): void {
+  showGhost(gx: number, gz: number, kind: StructureKind, valid: boolean, rotation: number, level: 0 | 1 | 2 = 0): void {
     this.ghostMesh.visible = true;
     this.ghostMesh.material = valid ? this.ghostValidMat : this.ghostInvalidMat;
     const isFoundation = ['fundacao','borda_reforcada','fundacao_metal','piso_claro','piso_escuro'].includes(kind);
-    this.ghostMesh.geometry = kind === 'borda_reforcada' ? this.trimGeo : ['parede','janela','porta','corrimao'].includes(kind)?this.ghostWallGeo:['piso_superior','telhado'].includes(kind)?this.ghostFloorGeo:this.ghostBoxGeo;
-    this.ghostMesh.position.set(gx * RaftGrid.CELL_SIZE, kind === 'borda_reforcada' ? 0.025 : isFoundation ? 0.1 : isArchitecture(kind)?.2:0.42, gz * RaftGrid.CELL_SIZE);
+    this.ghostMesh.geometry = kind === 'borda_reforcada' ? this.trimGeo : ['parede','janela','porta','corrimao'].includes(kind)?this.ghostWallGeo:['piso_superior','telhado','telhado_plano','varanda'].includes(kind)?this.ghostFloorGeo:this.ghostBoxGeo;
+    const baseY = level * UPPER_Y;
+    this.ghostMesh.position.set(gx * RaftGrid.CELL_SIZE, baseY + (kind === 'borda_reforcada' ? 0.025 : isFoundation ? 0.1 : isArchitecture(kind)?.2:0.42), gz * RaftGrid.CELL_SIZE);
     this.ghostMesh.rotation.y = (rotation * Math.PI) / 2;
   }
 

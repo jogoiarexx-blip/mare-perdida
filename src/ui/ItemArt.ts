@@ -67,4 +67,13 @@ export const ITEM_ART:Readonly<Record<string,string>>={
  bandeira:p('M4 1h2v22H4Z',wood)+p('M6 3 22 5l-5 5 5 5-16-2Z','#d86145')+l('M7 4l12 2M7 12l12 2','#f4aa7d'),
  farol_nav:p('M7 11h4v11H7Z',steel)+p('M2 6 14 3v12L2 11Z','#687f8c')+e(15,9,3,6,'#f5d991')+l('m19 5 4-2m-4 6h4m-4 4 4 2','#ffe8a3',1.4)+r(4,21,10,2,steel),
  radar:p('M3 22h18l-3-6H6Z','#647f87')+e(12,9,10,8,'#264b43')+e(12,9,6,4,'#315f4f')+l('M12 1v16M2 9h20M12 9l8-5','#7ccea1')+e(16,6,1.3,1.3,'#c5f3a0'),
+ varanda:p('M4 10h2v12H4Zm14 1h2v11h-2Z',dark)+p('M1 7 13 2 23 6 11 12Z',light)+l('M3 4h18M3 7v4m9-6v4m9-3v4',wood,1.6),
+ telhado_plano:p('M4 10h2v12H4Zm14 1h2v11h-2Z',dark)+p('M1 5 13 1 23 5 11 10Z',wood)+l('M5 6h12',light),
+ reforco_estrutural:p('M5 3h3v18H5Zm11 0h3v18h-3Z',steel)+l('M6 4 18 20M18 4 6 20',shine,1.8),
+ estufa:p('M3 14h18v7H3Z',wood)+p('M4 5h16v9H4Z','#9be0ea')+p('M11 14V8q-4 3-5-1 3 0 5 3 2-5 5-3-1 5-5 4Z',green),
+ cozinha:p('M3 9h18v12H3Z',wood)+r(4,6,16,4,steel,1)+e(9,8,2,1,'#f2a052')+e(15,8,2,1,'#f2a052'),
+ deposito:p('M3 4h18v17H3Z',wood)+r(4,5,16,3,steel,1)+l('M12 4v17M8 12h2m4 0h2',dark,1.6),
+ plataforma_mergulho:p('M2 12h20v4H2Z',light)+l('M2 16h20',dark,1.5)+p('M15 8h5v4h-5Z',wood),
+ mesa_navegacao:p('M3 10h18v4H3Z',wood)+l('M5 14v7M19 14v7',dark,1.8)+p('M6 7h12v3H6Z','#f0e2c6'),
+ sala_maquinas:p('M3 5h18v16H3Z',steel)+e(12,13,5,5,'#445965')+l('M12 8v10M7 13h10',shine,1.4),
 };

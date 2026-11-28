@@ -1023,11 +1023,11 @@ export class Game {
 
   private updateModulesTick(dt: number): void {
     for (const mod of this.raftGrid.modules.values()) {
-      if (mod.kind === 'horta' && mod.planted && mod.watered && mod.readyCount === 0) {
-        mod.progress += dt / 35; // 35s para crescer após regar
+      if ((mod.kind === 'horta' || mod.kind === 'estufa') && mod.planted && mod.watered && mod.readyCount === 0) {
+        mod.progress += dt / (mod.kind === 'estufa' ? 18 : 35);
         if (mod.progress >= 1) {
           mod.progress = 1;
-          mod.readyCount = 2;
+          mod.readyCount = mod.kind === 'estufa' ? 3 : 2;
           this.hud.pushToast('Fruto salino cresceu na horta! Pressione [E] para colher.', 'success');
         }
         this.raftRenderer.syncDynamicModule(mod);
@@ -1048,9 +1048,9 @@ export class Game {
       this.raftRenderer.hideGhost();
       return;
     }
-    const target=evaluateBuild(this.raftGrid,recipe.placesStructure,cell.gx,cell.gz,this.inventory.hasItems(recipe.ingredients),this.buildRotation);
+    const target=evaluateBuild(this.raftGrid,recipe.placesStructure,cell.gx,cell.gz,this.inventory.hasItems(recipe.ingredients),this.buildRotation,cell.level);
     this.ghostTarget=target;
-    this.raftRenderer.showGhost(target.gx,target.gz,recipe.placesStructure,target.valid,this.buildRotation);
+    this.raftRenderer.showGhost(target.gx,target.gz,recipe.placesStructure,target.valid,this.buildRotation,cell.level);
   }
 
   private handlePrimaryUse(): void {
@@ -1368,7 +1368,8 @@ export class Game {
           }
           return;
         }
-        case 'churrasqueira': {
+        case 'churrasqueira':
+        case 'cozinha': {
           if(this.inventory.getItemCount('carne_crua')>=1){
             const result=this.inventory.craft(RECIPES.find(r=>r.id==='rec_carne_assada')!);
             this.hud.pushToast(result.ok?'Carne assada pronta!':result.reason??'Não foi possível cozinhar.',result.ok?'success':'warn');return;
@@ -1405,7 +1406,12 @@ export class Game {
           this.toggleNavModule('vela');
           return;
         }
-        case 'porta': {if(!this.isOnDeck())return;nearestMod.active=!nearestMod.active;this.raftRenderer.syncDynamicModule(nearestMod);this.hud.pushToast(nearestMod.active?'Porta aberta.':'Porta fechada.','info');return;}
+        case 'porta':
+        case 'janela': {nearestMod.active=!nearestMod.active;this.raftRenderer.syncDynamicModule(nearestMod);this.hud.pushToast(nearestMod.kind==='janela'?(nearestMod.active?'Veneziana aberta.':'Veneziana fechada.'):(nearestMod.active?'Porta aberta.':'Porta fechada.'),'info');return;}
+        case 'mesa_navegacao': {
+          this.hud.pushToast(`Rumo: ${Math.round(headingDegrees(this.raftRenderer.heading))}° · Posição (${Math.round(this.raftRenderer.x)}, ${Math.round(this.raftRenderer.z)})`, 'info');
+          return;
+        }
         case 'motor': {this.refuelMotor();return;}
         case 'farol_nav': {this.toggleEquipment('farol_nav');return;}
         case 'radar': {this.toggleEquipment('radar');return;}
@@ -1413,7 +1419,8 @@ export class Game {
           this.toggleNavModule('ancora');
           return;
         }
-        case 'bau': {
+        case 'bau':
+        case 'deposito': {
           if (this.peerSession && !this.peerInventoryReady) {
             this.hud.pushToast('Aguarde a sincronização da economia.', 'info');
             return;
@@ -1422,7 +1429,8 @@ export class Game {
           this.openPanel('bau');
           return;
         }
-        case 'horta': {
+        case 'horta':
+        case 'estufa': {
           if (nearestMod.readyCount > 0) {
             const count = nearestMod.readyCount;
             nearestMod.readyCount = 0;
@@ -1541,7 +1549,7 @@ export class Game {
     if (!recipe || !target || !recipe.placesStructure) return;
     if(this.peerSession&&(Math.abs(target.gx)>64||Math.abs(target.gz)>64)){this.hud.pushToast('Posição indisponível no teste P2P.','warn');return;}
     if(this.peerSession&&this.raftGrid.modules.size>=COOP_MODULES&&!['fundacao','borda_reforcada','fundacao_metal','piso_claro','piso_escuro'].includes(recipe.placesStructure)){this.hud.pushToast('Limite de equipamentos no teste P2P.','warn');return;}
-    const checked = evaluateBuild(this.raftGrid,recipe.placesStructure,target.gx,target.gz,this.inventory.hasItems(recipe.ingredients),this.buildRotation);
+    const checked = evaluateBuild(this.raftGrid,recipe.placesStructure,target.gx,target.gz,this.inventory.hasItems(recipe.ingredients),this.buildRotation, target.level ?? 0);
     if (!checked.valid) {
       this.hud.pushToast(checked.reason, 'warn');
       return;
@@ -1562,7 +1570,7 @@ export class Game {
     } else if(kind==='piso_claro'||kind==='piso_escuro'){
       placedOk=this.raftGrid.setFinish(target.gx,target.gz,kind==='piso_claro'?'light':'dark').ok;
     } else {
-      const res = this.raftGrid.placeModule(kind, target.gx, target.gz, this.buildRotation, recipe.structureMass ?? 20);
+      const res = this.raftGrid.placeModule(kind, target.gx, target.gz, this.buildRotation, recipe.structureMass ?? 20, target.level ?? 0);
       placedOk = res.ok;
     }
 
@@ -1587,10 +1595,10 @@ export class Game {
     if (!this.ghostTarget) return;
     const { gx, gz } = this.ghostTarget;
     const kind=this.buildRecipe?.placesStructure;
-    const mod=kind?this.raftGrid.modulesAt(gx,gz).find(m=>m.kind===kind&&(!['parede','porta','janela','corrimao'].includes(kind)||m.rotation===this.buildRotation)):undefined;
+    const mod=kind?this.raftGrid.modulesAt(gx,gz).find(m=>m.kind===kind&&(m.level??0)===(this.ghostTarget?.level??0)&&(!['parede','porta','janela','corrimao'].includes(kind)||m.rotation===this.buildRotation)):undefined;
     if(mod){
       if(mod.storedItems&&Object.values(mod.storedItems).some(v=>v>0)){this.hud.pushToast('Esvazie o baú antes de desmontar.','warn');return;}
-      this.raftGrid.modules.delete(moduleKey(mod.kind,gx,gz,mod.rotation));
+      this.raftGrid.modules.delete(moduleKey(mod.kind,gx,gz,mod.rotation,mod.level??0));
       const recipe=this.buildRecipe!;
       for(const ingredient of recipe.ingredients){const count=Math.floor(ingredient.count/2);if(count>0)this.inventory.addItem(ingredient.itemId,count);}
       this.raftRenderer.syncWithGrid(this.raftGrid);this.updateBuildGhost();this.hud.pushToast('Módulo desmontado.','info');return;
@@ -1633,7 +1641,7 @@ export class Game {
     this.hud.pushToast(msg, 'warn');
   }
 
-  private getNearbyDoor(){if(!this.isOnDeck())return null;const p=this.player.position,l=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);return nearDoor(this.raftGrid,l.x,l.y);}
+  private getNearbyDoor(){if(this.player.inWater)return null;const p=this.player.position,l=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);return nearDoor(this.raftGrid,l.x,l.y,p.y-this.raftRenderer.root.position.y);}
   private useStair():boolean{
     if(this.player.inWater)return false;
     const p=this.player.position,local=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);
@@ -1695,7 +1703,7 @@ export class Game {
   private canBoardRaft():boolean{
     if(!this.player.inWater||this.player.underwater)return false;
     const p=this.player.position,local=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);
-    const ladder=[...this.raftGrid.modules.values()].some(m=>m.kind==='escada'&&Math.hypot(local.x-m.gx,local.y-m.gz)<=3);
+    const ladder=[...this.raftGrid.modules.values()].some(m=>(m.kind==='escada'||m.kind==='plataforma_mergulho')&&Math.hypot(local.x-m.gx,local.y-m.gz)<=3);
     return deckDistance(local.x,local.y,this.raftGrid.foundations.values())<=(ladder?2.5:1.5)&&p.y>=this.raftRenderer.root.position.y-(ladder?2.4:1.6);
   }
   private tryBoardRaft():boolean{

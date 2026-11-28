@@ -33,7 +33,16 @@ export type StructureKind =
   | 'radio'
   | 'cobertura'
   | 'horta'
-  | 'bau';
+  | 'bau'
+  | 'varanda'
+  | 'telhado_plano'
+  | 'reforco_estrutural'
+  | 'estufa'
+  | 'cozinha'
+  | 'deposito'
+  | 'plataforma_mergulho'
+  | 'mesa_navegacao'
+  | 'sala_maquinas';
 
 export interface RecipeDef {
   id: string;
@@ -340,5 +349,118 @@ export const RECIPES: RecipeDef[] = [
     ],
     placesStructure: 'bau',
     structureMass: 22,
+  },
+  {
+    id: 'build_varanda',
+    name: 'Varanda elevada',
+    description: 'Plataforma externa com corrimão para o segundo ou terceiro andar.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 5 },
+      { itemId: 'corda', count: 2 },
+    ],
+    placesStructure: 'varanda',
+    structureMass: 20,
+  },
+  {
+    id: 'build_telhado_plano',
+    name: 'Telhado plano (terraço)',
+    description: 'Cobertura plana transitável que permite construir um andar acima.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 5 },
+      { itemId: 'plastico', count: 2 },
+    ],
+    placesStructure: 'telhado_plano',
+    structureMass: 22,
+  },
+  {
+    id: 'build_reforco_estrutural',
+    name: 'Reforço estrutural',
+    description: 'Pilares metálicos que aumentam a capacidade de carga (+50) e estabilidade.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'minerio_marinho', count: 2 },
+      { itemId: 'sucata', count: 3 },
+      { itemId: 'madeira', count: 2 },
+    ],
+    placesStructure: 'reforco_estrutural',
+    structureMass: 18,
+  },
+  {
+    id: 'build_estufa',
+    name: 'Estufa naval',
+    description: 'Cultivo protegido contra tempestades com crescimento acelerado.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 6 },
+      { itemId: 'plastico', count: 5 },
+      { itemId: 'sucata', count: 2 },
+    ],
+    placesStructure: 'estufa',
+    structureMass: 28,
+  },
+  {
+    id: 'build_cozinha',
+    name: 'Cozinha naval',
+    description: 'Bancada coberta para assar carnes, peixes e preparar refeições.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 5 },
+      { itemId: 'sucata', count: 4 },
+      { itemId: 'minerio_marinho', count: 1 },
+    ],
+    placesStructure: 'cozinha',
+    structureMass: 30,
+  },
+  {
+    id: 'build_deposito',
+    name: 'Depósito reforçado',
+    description: 'Armário grande compartilhado para recursos da embarcação.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 8 },
+      { itemId: 'sucata', count: 4 },
+    ],
+    placesStructure: 'deposito',
+    structureMass: 32,
+  },
+  {
+    id: 'build_plataforma_mergulho',
+    name: 'Plataforma de mergulho',
+    description: 'Prancha na borda da jangada que facilita entrada e retorno do mar.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 4 },
+      { itemId: 'corda', count: 2 },
+    ],
+    placesStructure: 'plataforma_mergulho',
+    structureMass: 14,
+  },
+  {
+    id: 'build_mesa_navegacao',
+    name: 'Mesa de navegação',
+    description: 'Móvel de cabine com cartas marítimas para planejamento de rotas.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'madeira', count: 5 },
+      { itemId: 'tecido', count: 1 },
+      { itemId: 'sucata', count: 1 },
+    ],
+    placesStructure: 'mesa_navegacao',
+    structureMass: 16,
+  },
+  {
+    id: 'build_sala_maquinas',
+    name: 'Sala de máquinas',
+    description: 'Compartimento técnico que reduz o desgaste e otimiza a propulsão.',
+    bench: 'construcao',
+    ingredients: [
+      { itemId: 'minerio_marinho', count: 4 },
+      { itemId: 'sucata', count: 6 },
+      { itemId: 'madeira', count: 4 },
+    ],
+    placesStructure: 'sala_maquinas',
+    structureMass: 45,
   },
 ];

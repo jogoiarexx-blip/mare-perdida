@@ -18,6 +18,7 @@ export interface PlacedModule {
   gx: number;
   gz: number;
   rotation: number; // 0, 1, 2, 3 -> 0°, 90°, 180°, 270°
+  level?: 0 | 1 | 2;
   hp: number;
   maxHp: number;
   mass: number;
@@ -42,14 +43,20 @@ export function cellKey(gx: number, gz: number): string {
   return `${gx},${gz}`;
 }
 
-export function moduleKey(kind:PlacedModule['kind'],gx:number,gz:number,rotation=0):string{
+export function moduleKey(kind:PlacedModule['kind'],gx:number,gz:number,rotation=0,level:0|1|2=0):string{
  const key=cellKey(gx,gz);
- if(['parede','porta','janela','corrimao'].includes(kind))return key+':wall:'+((rotation%4+4)%4);
- if(kind==='piso_superior'||kind==='telhado')return key+':roof';
- return key;
+ const suffix=level>0?`:L${level}`:'';
+ if(['parede','porta','janela','corrimao'].includes(kind))return key+':wall:'+((rotation%4+4)%4)+suffix;
+ if(kind==='piso_superior'||kind==='telhado'||kind==='telhado_plano'||kind==='varanda')return key+':roof'+suffix;
+ return key+suffix;
 }
 export function moduleKeysAt(gx:number,gz:number):string[]{
- const k=cellKey(gx,gz);return [k,k+':roof',k+':wall:0',k+':wall:1',k+':wall:2',k+':wall:3'];
+ const k=cellKey(gx,gz);
+ const keys:string[]=[];
+ for(const suffix of ['',':L1',':L2']){
+  keys.push(k+suffix,k+':roof'+suffix,k+':wall:0'+suffix,k+':wall:1'+suffix,k+':wall:2'+suffix,k+':wall:3'+suffix);
+ }
+ return keys;
 }
 /**
  * Grade naval de 1m da jangada. Mantém fundações e módulos colocados sobre elas.
@@ -171,9 +178,10 @@ export class RaftGrid {
     gx: number,
     gz: number,
     rotation: number,
-    mass = 20
+    mass = 20,
+    level: 0 | 1 | 2 = 0
   ): { ok: boolean; module?: PlacedModule; reason?: string } {
-    const key = moduleKey(kind,gx,gz,rotation);
+    const key = moduleKey(kind,gx,gz,rotation,level);
     if (!this.foundations.has(cellKey(gx,gz))) {
       return { ok: false, reason: 'Módulos exigem uma fundação abaixo.' };
     }
@@ -186,6 +194,7 @@ export class RaftGrid {
       gx,
       gz,
       rotation: ((rotation % 4) + 4) % 4,
+      ...(level > 0 ? { level } : {}),
       hp: 100,
       maxHp: 100,
       mass,
@@ -194,7 +203,7 @@ export class RaftGrid {
       active: kind === 'vela',
       planted: false,
       watered: false,
-      storedItems: kind === 'bau' ? {} : undefined,
+      storedItems: kind === 'bau' || kind === 'deposito' ? {} : undefined,
       fuel:kind==='motor'?0:undefined,
     };
     this.modules.set(key, mod);
@@ -253,7 +262,8 @@ export class RaftGrid {
     }
     let maxSeq = 1;
     for (const m of data.modules) {
-      if(this.getFoundation(m.gx,m.gz))this.modules.set(moduleKey(m.kind,m.gx,m.gz,m.rotation), { ...m });
+      const lvl: 0 | 1 | 2 = m.level === 1 || m.level === 2 ? m.level : 0;
+      if(this.getFoundation(m.gx,m.gz))this.modules.set(moduleKey(m.kind,m.gx,m.gz,m.rotation,lvl), { ...m });
       const parsed = Number(m.id.replace('mod_', ''));
       if (!Number.isNaN(parsed)) maxSeq = Math.max(maxSeq, parsed + 1);
     }

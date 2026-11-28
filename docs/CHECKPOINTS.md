@@ -160,3 +160,11 @@
 - Reenvio automático de operações críticas (economia, combate e exploração), sincronização incremental por assinatura em `broadcastEconomy`/`broadcastExplore`, e `BandwidthLimiter` (60 KB/s por canal com prioridade para pacotes críticos).
 - Suporte a servidor TURN opcional em tempo de execução (`PeerDiagnostic.ts` + `PeerLink.ts`), sem prometer conexão universal apenas com STUN; arquitetura para até 4 jogadores e sinalização por código curto documentada em `docs/ADR-002-p2p-escala-turn.md`.
 - Validação em `tests/p2p-recovery-v10.test.ts` (2 testes), `typecheck`, `vitest` (44 arquivos, 128 testes) e `vite build`. Teste em redes distintas e via TURN real segue pendente.
+
+
+### MP-CONSTRUÇÃO-01 — construção naval avançada
+- Suporte a múltiplos andares (`level: 0 | 1 | 2` em `PlacedModule` e `moduleKey`), com equipamentos, móveis e paredes instaláveis em pisos superiores (`piso_superior`, `telhado_plano`, `varanda`), preservando compatibilidade com saves antigos.
+- Subida física contínua em escadas internas (`stairRampY` em `Architecture.ts` + `Controller.ts`), colisões de paredes por nível (`wallOverlap`) e janelas com veneziana interativa (`janela`).
+- Novas peças e receitas em `recipes.ts`, `RaftRenderer.ts` (templates compartilhados) e `Icons.ts`/`ItemArt.ts`: `varanda`, `telhado_plano`, `reforco_estrutural` (+50 capacidade), `estufa` (cultivo acelerado), `cozinha`, `deposito`, `plataforma_mergulho`, `mesa_navegacao` e `sala_maquinas`.
+- Cálculo de centro de massa (`centerOfMass`) e estabilidade (`stabilityRatio`) em `StructureGraph.computeBuoyancy`.
+- Validação em `tests/unit/advanced-construction.test.ts` (3 testes), `typecheck`, `vitest` (45 arquivos, 131 testes) e `vite build`. Inspeção visual 3D em navegador segue pendente.

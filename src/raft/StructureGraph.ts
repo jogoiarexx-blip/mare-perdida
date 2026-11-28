@@ -8,6 +8,8 @@ export interface BuoyancyMetrics {
   lowMarginWarning: boolean;
   overweight: boolean;
   speedMultiplier: number;
+  centerOfMass: { x: number; z: number };
+  stabilityRatio: number;
 }
 
 /**
@@ -102,13 +104,32 @@ export class StructureGraph {
     let capacity = 0;
 
     let totalMass = 0;
+    let momentX = 0;
+    let momentZ = 0;
+    let geoX = 0;
+    let geoZ = 0;
     for (const f of grid.foundations.values()) {
-      capacity+=f.material==='metal'?160:StructureGraph.CAPACITY_PER_FOUNDATION;
-      totalMass += f.material==='metal'?42:StructureGraph.BASE_FOUNDATION_MASS + (f.reinforced ? 10 : 0);
+      capacity += f.material === 'metal' ? 160 : StructureGraph.CAPACITY_PER_FOUNDATION;
+      const fm = f.material === 'metal' ? 42 : StructureGraph.BASE_FOUNDATION_MASS + (f.reinforced ? 10 : 0);
+      totalMass += fm;
+      momentX += fm * f.gx;
+      momentZ += fm * f.gz;
+      geoX += f.gx;
+      geoZ += f.gz;
     }
     for (const m of grid.modules.values()) {
+      if (m.kind === 'reforco_estrutural') capacity += 50;
       totalMass += m.mass;
+      momentX += m.mass * m.gx;
+      momentZ += m.mass * m.gz;
     }
+
+    const comX = totalMass > 0 ? momentX / totalMass : 0;
+    const comZ = totalMass > 0 ? momentZ / totalMass : 0;
+    const avgX = foundationCount > 0 ? geoX / foundationCount : 0;
+    const avgZ = foundationCount > 0 ? geoZ / foundationCount : 0;
+    const offset = Math.hypot(comX - avgX, comZ - avgZ);
+    const stabilityRatio = Math.max(0, Math.min(1, 1 - offset / Math.max(1.5, Math.sqrt(foundationCount))));
 
     const marginRatio = capacity > 0 ? (capacity - totalMass) / capacity : 0;
     const overweight = totalMass > capacity;
@@ -123,6 +144,8 @@ export class StructureGraph {
       lowMarginWarning,
       overweight,
       speedMultiplier,
+      centerOfMass: { x: Math.round(comX * 100) / 100, z: Math.round(comZ * 100) / 100 },
+      stabilityRatio: Math.round(stabilityRatio * 100) / 100,
     };
   }
 }

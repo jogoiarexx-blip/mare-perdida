@@ -223,7 +223,43 @@ const GLYPHS: Record<string, readonly [string,string]> = {
   ],
   "bau": [
     "#d6a16e",
-    "<path d=\"M3 10V7q0-4 4-4h10q4 0 4 4v14H3ZM3 10h18M10 10v5h4v-5\"/>"
+    "<path d=\"M3 9h18v11H3ZM3 9l2-5h14l2 5m-10 0v11m-4-7h2m6 0h2\"/>"
+  ],
+  "varanda": [
+    "#d2b184",
+    "<path d=\"M3 12h18M4 12v8m16-8v8M3 7h18M6 7v5m6-5v5m6-5v5\"/>"
+  ],
+  "telhado_plano": [
+    "#c29668",
+    "<path d=\"M2 8h20v4H2Zm3 4v9m14-9v9\"/>"
+  ],
+  "reforco_estrutural": [
+    "#9ab0bf",
+    "<path d=\"M5 3v18M19 3v18M5 4l14 16M19 4 5 20\"/>"
+  ],
+  "estufa": [
+    "#8ed9c5",
+    "<path d=\"M3 15h18v6H3Zm1-9h16v9H4Zm8 9V8\"/>"
+  ],
+  "cozinha": [
+    "#e8ab74",
+    "<path d=\"M3 10h18v10H3Zm2-4h14v4H5Zm4 2h2m4 0h2\"/>"
+  ],
+  "deposito": [
+    "#b79164",
+    "<path d=\"M4 4h16v16H4Zm0 6h16M12 4v16\"/>"
+  ],
+  "plataforma_mergulho": [
+    "#7ec5d6",
+    "<path d=\"M2 13h20v3H2Zm13-5h5v5h-5Z\"/>"
+  ],
+  "mesa_navegacao": [
+    "#dfc694",
+    "<path d=\"M3 10h18v3H3Zm2 3v7m14-7v7M7 7h10v3H7Z\"/>"
+  ],
+  "sala_maquinas": [
+    "#8aa1ad",
+    "<path d=\"M3 5h18v15H3Zm9 3v9m-4-4h8\"/>"
   ],
   "check": [
     "#8ce1ad",
