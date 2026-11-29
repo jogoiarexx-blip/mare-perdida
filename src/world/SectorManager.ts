@@ -4,6 +4,7 @@ import { combine } from '../render/DetailGeometry';
 import { detailedAtDistance, wreckHull, wreckCabin, wreckRails } from './MaritimeModels';
 import { SeededRng } from '../core/SeededRng';
 import { getWaveHeight } from './Ocean';
+import { oceanCurrentAt } from './OceanRegions';
 
 export type FlotsamKind = 'madeira' | 'plastico' | 'folha' | 'caixote' | 'barril';
 
@@ -65,7 +66,9 @@ export class SectorManager {
   private readonly crateMat = new THREE.MeshStandardMaterial({ color: 0xc28a4b, roughness: 0.8 });
   private readonly barrelMat = new THREE.MeshStandardMaterial({ color: 0xc94a38, roughness: 0.55 });
 
+  private readonly seedNumber: number;
   constructor(seed: number) {
+    this.seedNumber = seed;
     this.rng = new SeededRng(seed);
     this.spawnPoiWreck(24, -18);
     this.spawnPoiBuoy(-22, -26);
@@ -238,8 +241,10 @@ export class SectorManager {
   }
 
   update(dt: number, raftX: number, raftZ: number, timeSec: number, stormFactor: number, viewerX = raftX, viewerZ = raftZ): void {
-    // Correnteza suave traz detritos do norte (-Z) para sul (+Z)
-    const currentSpeedZ = 1.25 + stormFactor * 0.6;
+    // Correnteza marítima direcional e variável conforme região e clima
+    const current = oceanCurrentAt(this.seedNumber, raftX, raftZ, timeSec, stormFactor);
+    const currentVx = current.vx * 0.45;
+    const currentVz = Math.max(0.85, current.vz + 0.75);
 
     this.spawnTimer += dt;
     if (this.spawnTimer >= 1.6 && this.flotsam.length < 34) {
@@ -251,7 +256,8 @@ export class SectorManager {
 
     for (let i = this.flotsam.length - 1; i >= 0; i--) {
       const f = this.flotsam[i];
-      f.z += currentSpeedZ * dt;
+      f.x += currentVx * dt;
+      f.z += currentVz * dt;
       f.rotY += 0.25 * dt;
 
       const raftDx=f.x-raftX,raftDz=f.z-raftZ;

@@ -3,18 +3,22 @@ import {combine} from '../render/DetailGeometry';
 import {seabedHeight} from '../world/DiveLayout';
 import type { PredatorSyncView } from '../net/CombatProtocol';
 import { shortestAngle } from '../net/PresenceProtocol';
-export type PredatorKind='tubarao'|'moreia'|'agua_viva';
+export type PredatorKind='tubarao'|'tubarao_martelo'|'tubarao_abissal'|'moreia'|'agua_viva';
 export const PREDATORS={
  tubarao:{name:'Tubarão de recife',hp:60,damage:12,speed:3.2,reach:1.5,color:0x748f9c},
+ tubarao_martelo:{name:'Tubarão-martelo',hp:75,damage:15,speed:3.5,reach:1.6,color:0x5e7180},
+ tubarao_abissal:{name:'Tubarão abissal',hp:90,damage:18,speed:3.7,reach:1.7,color:0x324152},
  moreia:{name:'Moreia',hp:45,damage:9,speed:2.1,reach:1.3,color:0x7c9b49},
  agua_viva:{name:'Água-viva',hp:25,damage:6,speed:.8,reach:1.15,color:0xab91ca}
 } as const;
 export function predatorGeometry(kind:PredatorKind,low=false){
  const seg=low?5:9,parts:THREE.BufferGeometry[]=[];
  const oval=(sx:number,sy:number,sz:number,x=0,y=0,z=0)=>new THREE.SphereGeometry(1,seg,low?3:5).scale(sx,sy,sz).translate(x,y,z);
- if(kind==='tubarao'){
-  parts.push(oval(.30,.27,.85),new THREE.ConeGeometry(.24,.6,4).rotateX(-Math.PI/2).translate(0,0,-.85),new THREE.ConeGeometry(.15,.42,3).translate(0,.32,-.1));
-  for(const s of [-1,1])parts.push(new THREE.ConeGeometry(.12,.52,3).rotateZ(s*Math.PI/2).translate(s*.35,-.08,.05));
+ if(kind==='tubarao'||kind==='tubarao_martelo'||kind==='tubarao_abissal'){
+  const scale = kind === 'tubarao_abissal' ? 1.22 : kind === 'tubarao_martelo' ? 1.1 : 1;
+  parts.push(oval(.30*scale,.27*scale,.85*scale),new THREE.ConeGeometry(.24*scale,.6*scale,4).rotateX(-Math.PI/2).translate(0,0,-.85*scale),new THREE.ConeGeometry(.15*scale,.42*scale,3).translate(0,.32*scale,-.1));
+  if(kind==='tubarao_martelo') parts.push(new THREE.BoxGeometry(.75,.14,.18).translate(0,.04,.72));
+  for(const s of [-1,1])parts.push(new THREE.ConeGeometry(.12*scale,.52*scale,3).rotateZ(s*Math.PI/2).translate(s*.35*scale,-.08,.05));
  }else if(kind==='moreia'){
   for(let i=0;i<6;i++)parts.push(oval(.17-i*.014,.18-i*.015,.28,Math.sin(i*.7)*.12,0,.4-i*.24));
  }else{
@@ -35,7 +39,9 @@ export class DivePredators{
   if(!wet){this.reset();return;}
   const zone=Math.floor(p.x/64)+':'+Math.floor(p.z/64);
   if(zone!==this.zone){this.reset();this.zone=zone;
-   for(const [i,k] of (['tubarao','moreia','agua_viva'] as const).entries()){
+   const depth=seabedHeight(p.x,p.z,seed);
+   const sharkSpecies:PredatorKind=depth<-11?'tubarao_abissal':depth<-8.5?'tubarao_martelo':'tubarao';
+   for(const [i,k] of ([sharkSpecies,'moreia','agua_viva'] as const).entries()){
     const a=(seed%360)*Math.PI/180+i*2.1,r=7+i*2,x=p.x+Math.cos(a)*r,z=p.z+Math.sin(a)*r;
     if((ground(x,z)??-20)>-1.5)continue;
     const y=Math.min(-1.5,Math.max(seabedHeight(x,z,seed)+1,p.y)),home=new THREE.Vector3(x,y,z),mesh=new THREE.Mesh(this.geo.get(k)![0],this.mats.get(k)!);mesh.position.copy(home);this.group.add(mesh);

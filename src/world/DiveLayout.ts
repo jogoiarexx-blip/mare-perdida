@@ -1,8 +1,10 @@
 import {SeededRng} from '../core/SeededRng';
 import {chunkAt,islandForChunk,islandHeight} from './ChunkLayout';
+import { oceanDepthOffset } from './OceanRegions';
 export const DIVE_TILE=64;
 export function seabedHeight(x:number,z:number,seed:number):number{
- const p=(seed%997)*.031;return -7+Math.sin(x*.071+p)*.75+Math.cos(z*.063-p)*.8+Math.sin((x+z)*.048)*.45;
+ const p=(seed%997)*.031;
+ return -7+Math.sin(x*.071+p)*.75+Math.cos(z*.063-p)*.8+Math.sin((x+z)*.048)*.45+oceanDepthOffset(seed,x,z);
 }
 export interface DiveNode {id:string;kind:'alga'|'minerio'|'destroco'|'bau_raro';x:number;y:number;z:number;loot:{itemId:string;count:number}[];label:string;}
 export function diveNodes(seed:number,tx:number,tz:number):DiveNode[]{

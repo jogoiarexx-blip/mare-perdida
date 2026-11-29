@@ -77,7 +77,7 @@ const idOk = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_
 const SHARK_STATES = new Set<SharkState>(['PATROL', 'TELEGRAPH', 'BITING', 'DISTRACTED', 'REPELLED']);
 const ANIMAL_KINDS = new Set<AnimalKind>(['caranguejo', 'javali']);
 const ANIMAL_STATES = new Set<AnimalState>(['patrulha', 'persegue', 'prepara', 'recupera', 'retorna', 'morto']);
-const PRED_KINDS = new Set<PredatorKind>(['tubarao', 'moreia', 'agua_viva']);
+const PRED_KINDS = new Set<PredatorKind>(['tubarao', 'tubarao_martelo', 'tubarao_abissal', 'moreia', 'agua_viva']);
 const PRED_STATES = new Set(['patrol', 'chase', 'warn', 'recover', 'dead']);
 
 export function readCombat(p: any): CombatRequest | CombatState | null {

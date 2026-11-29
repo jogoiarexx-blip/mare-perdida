@@ -168,3 +168,12 @@
 - Novas peças e receitas em `recipes.ts`, `RaftRenderer.ts` (templates compartilhados) e `Icons.ts`/`ItemArt.ts`: `varanda`, `telhado_plano`, `reforco_estrutural` (+50 capacidade), `estufa` (cultivo acelerado), `cozinha`, `deposito`, `plataforma_mergulho`, `mesa_navegacao` e `sala_maquinas`.
 - Cálculo de centro de massa (`centerOfMass`) e estabilidade (`stabilityRatio`) em `StructureGraph.computeBuoyancy`.
 - Validação em `tests/unit/advanced-construction.test.ts` (3 testes), `typecheck`, `vitest` (45 arquivos, 131 testes) e `vite build`. Inspeção visual 3D em navegador segue pendente.
+
+
+### MP-OCEANO-01 — mundo marítimo vivo
+- Regiões oceânicas determinísticas (`OceanRegions.ts`: `mar_calmo`, `recife`, `mar_aberto`, `zona_tempestuosa`), correntes marítimas direcionais (`oceanCurrentAt`) influenciando a deriva da jangada e dos detritos (`SectorManager`), e profundidades variáveis contínuas em `DiveLayout.seabedHeight`.
+- Clima expandido (`Weather.ts`) com estado `'tempestade'` (`stormFactor = 1.0`, mar revolto, neblina densa e clarões de relâmpago sem luz extra), modulado pela região.
+- Fauna marinha decorativa leve (`MarineAmbient.ts`): cardumes instanciados, golfinhos saltando, tartarugas marinhas e baleia periódica distante, mantendo orçamento reduzido de triângulos e respeitando perfil baixo.
+- Novas espécies de tubarões em `DivePredators.ts` conforme profundidade (`tubarao_martelo` e `tubarao_abissal`).
+- Streaming de estruturas marítimas (`MaritimeLandmarks.ts`, máximo 4 ativas com descarte automático e geometrias compartilhadas): `navio_abandonado`, `plataforma_petrolifera`, `estacao_cientifica`, `farol_abandonado` e `cidade_submersa`, exibidas na bússola quando próximas.
+- Validação em `tests/unit/ocean-world.test.ts` (3 testes), `typecheck`, `vitest` (46 arquivos, 134 testes) e `vite build`. Inspeção visual 3D e FPS em hardware real seguem pendentes.

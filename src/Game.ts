@@ -48,6 +48,8 @@ import { RaftRenderer } from './raft/RaftRenderer';
 import { BuildTargetPicker, evaluateBuild, type BuildTarget } from './raft/BuildTarget';
 import { nearestGridEntry, FlotsamBuckets } from './raft/GridQueries';
 import { OceanRenderer,getWaveHeight } from './world/Ocean';
+import { oceanCurrentAt, oceanZoneAt, oceanZoneLabel } from './world/OceanRegions';
+import { MaritimeLandmarkManager } from './world/MaritimeLandmarks';
 import { DiveWorld } from './world/DiveWorld';
 import { DivePredators } from './ai/DivePredators';
 import { seabedHeight,oxygenCapacity } from './world/DiveLayout';
@@ -89,6 +91,7 @@ export class Game {
   private weather!: WeatherSystem;
   private sector!: SectorManager;
   private chunks!: ChunkManager;
+  private landmarks!: MaritimeLandmarkManager;
   private readonly fauna=new IslandFauna();
   private dive!:DiveWorld;
   private readonly predators=new DivePredators();
@@ -214,6 +217,8 @@ export class Game {
     this.weather = new WeatherSystem(this.scene, !low);
     this.chunks=new ChunkManager(this.seed,low,true);
     this.scene.add(this.chunks.group);
+    this.landmarks = new MaritimeLandmarkManager(this.seed);
+    this.scene.add(this.landmarks.group);
     this.scene.add(this.fauna.group);
     this.scene.add(this.greenCampaign.group);this.greenCampaign.reset(this.seed);
     this.dive=new DiveWorld(this.seed,low);this.scene.add(this.dive.group,this.predators.group,this.diveLamp,this.diveLamp.target);this.diveLamp.visible=false;
@@ -527,7 +532,7 @@ export class Game {
     this.waterFx.reset();
     this.renderOrigin.reset();this.renderer.shadowMap.needsUpdate=true;
     this.seed = sharedSeed ?? Math.floor(Math.random() * 900000) + 100000;
-    this.chunks.reset(this.seed);this.greenCampaign.reset(this.seed);
+    this.chunks.reset(this.seed);this.landmarks.reset(this.seed);this.greenCampaign.reset(this.seed);
     this.fauna.reset();this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo');
     this.discovery.reset();this.discovery.visit(0,0);this.helmKey=null;this.rowing=false;this.binocular=false;this.radarTimer=0;this.radarTarget=null;
     this.chunks.update(0,0,9);
@@ -583,6 +588,7 @@ export class Game {
     this.waterFx.reset();
     this.player.position.set(data.playerPosition.x, data.playerPosition.y, data.playerPosition.z);
     this.chunks.reset(this.seed,this.options.quality==='baixo',data.depletedIslandResources??[]);
+    this.landmarks.reset(this.seed);
     this.fauna.reset(data.animalDeltas??[]);this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo',data.depletedDiveResources??[]);
     this.discovery.reset(data.discoveredChunks??[]);this.discovery.visit(this.player.position.x,this.player.position.z);this.helmKey=null;this.rowing=false;this.binocular=false;this.radarTimer=0;this.radarTarget=null;
     this.chunks.update(this.player.position.x,this.player.position.z,2);
@@ -684,8 +690,9 @@ export class Game {
       }
     }
     this.clock.advance(dt);
-    this.weather.setWeather(weatherAt(this.seed,this.clock.elapsedSeconds));
+    this.weather.setWeather(weatherAt(this.seed,this.clock.elapsedSeconds,this.raftRenderer.x,this.raftRenderer.z));
     this.weather.update(this.clock.timeOfDay, this.raftRenderer.x, this.raftRenderer.z, dt);
+    this.landmarks.update(this.player.position.x, this.player.position.z, this.clock.elapsedSeconds, this.weather.stormFactor);
 
     // Movimento da jangada por correnteza, vela e âncora + penalidade por sobrepeso
     const prevRaftX = this.raftRenderer.x;
@@ -716,8 +723,9 @@ export class Game {
       const sailBoost = this.raftGrid.hasActiveSail() ? 1.55 : 0.32;
       const dirX = -Math.sin(this.raftRenderer.heading);
       const dirZ = -Math.cos(this.raftRenderer.heading);
-      const nextX=this.raftRenderer.x+dirX*sailBoost*buoyancy.speedMultiplier*dt;
-      const nextZ=this.raftRenderer.z+dirZ*sailBoost*buoyancy.speedMultiplier*dt;
+      const current = oceanCurrentAt(this.seed, this.raftRenderer.x, this.raftRenderer.z, this.clock.elapsedSeconds, this.weather.stormFactor);
+      const nextX=this.raftRenderer.x+(dirX*sailBoost+current.vx*0.28)*buoyancy.speedMultiplier*dt;
+      const nextZ=this.raftRenderer.z+(dirZ*sailBoost+current.vz*0.28)*buoyancy.speedMultiplier*dt;
       if(this.raftCanMove(nextX,nextZ,prevHeading,prevRaftX,prevRaftZ,prevHeading)){this.raftRenderer.x=nextX;this.raftRenderer.z=nextZ;}
     }
     this.raftRenderer.updateTransform(this.clock.elapsedSeconds, this.weather.stormFactor);
@@ -757,7 +765,7 @@ export class Game {
       raftDeltaX,
       raftDeltaZ,
       (x,z)=>this.chunks.groundHeight(x,z),
-      (x,z,y,fromX,fromZ)=>this.chunks.blocksMovement(x,z,y,fromX,fromZ)||this.dive.blocksMovement(x,z,y,fromX,fromZ),
+      (x,z,y,fromX,fromZ)=>this.chunks.blocksMovement(x,z,y,fromX,fromZ)||this.dive.blocksMovement(x,z,y,fromX,fromZ)||this.landmarks.blocksMovement(x,z,0.35),
       this.raftRenderer.heading-prevHeading,
       (x,z)=>seabedHeight(x,z,this.seed),
       this.inventory.getItemCount('nadadeiras')>0?1.35:1
@@ -2338,8 +2346,13 @@ export class Game {
           ? 'Tubarão atacando a jangada!'
           : null;
 
-    // Bússola simples apontando para Destroços / Boia mais próxima
-    let compassText = 'Mar dos Destroços';
+    // Bússola indicando região marítima, estrutura próxima e pontos narrativos
+    let compassText = oceanZoneLabel(oceanZoneAt(this.seed, this.player.position.x, this.player.position.z));
+    const lm = this.landmarks.nearest(this.player.position.x, this.player.position.z, 110);
+    if (lm) {
+      const lDist = Math.round(Math.hypot(lm.x - this.player.position.x, lm.z - this.player.position.z));
+      compassText += ` · ${lm.label} (${lDist} m ${cardinal(bearing(lm.x - this.player.position.x, lm.z - this.player.position.z))})`;
+    }
     const nextPoi = this.sector.pois.find((p) => !p.looted);
     if (nextPoi) {
       const dist = Math.round(Math.hypot(nextPoi.x - this.player.position.x, nextPoi.z - this.player.position.z));
