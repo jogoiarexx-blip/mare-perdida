@@ -206,8 +206,11 @@ export class PlayerController {
       this.avatarGroup.rotation.x=THREE.MathUtils.lerp(this.avatarGroup.rotation.x,wet?-.52:0,blend);
   }
 
+  private readonly lookDirection=new THREE.Vector3();
+  private readonly cameraTarget=new THREE.Vector3();
+
   applyToCamera(camera: THREE.PerspectiveCamera, bobTime: number, enableBob: boolean): void {
-    const lookDir = new THREE.Vector3(
+    const lookDir = this.lookDirection.set(
       -Math.sin(this.yaw) * Math.cos(this.pitch),
       Math.sin(this.pitch),
       -Math.cos(this.yaw) * Math.cos(this.pitch)
@@ -219,15 +222,13 @@ export class PlayerController {
         : 0;
 
     if (this.thirdPerson) {
-      const target = new THREE.Vector3(this.position.x, this.position.y + 1.45, this.position.z);
-      const camPos = target.clone().addScaledVector(lookDir, -4.2);
+      const target = this.cameraTarget.set(this.position.x, this.position.y + 1.45, this.position.z);
+      const camPos = camera.position.copy(target).addScaledVector(lookDir, -4.2);
       camPos.y = Math.max(camPos.y, target.y - 1.2);
-      camera.position.copy(camPos);
       camera.lookAt(target);
     } else {
-      const eye = new THREE.Vector3(this.position.x, this.position.y + this.eyeHeight + bob, this.position.z);
-      camera.position.copy(eye);
-      camera.lookAt(eye.clone().add(lookDir));
+      camera.position.set(this.position.x, this.position.y + this.eyeHeight + bob, this.position.z);
+      camera.lookAt(this.cameraTarget.copy(camera.position).add(lookDir));
     }
   }
 }

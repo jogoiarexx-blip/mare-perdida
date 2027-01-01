@@ -66,7 +66,12 @@ export function weatheredWoodTexture():THREE.DataTexture {
     const grain=Math.sin(2*Math.PI*(u*9+.22*Math.sin(v*2*Math.PI)));
     const fine=Math.sin(2*Math.PI*(u*21+.12*Math.cos(v*4*Math.PI)));
     const knot=Math.exp(-((u-.64)**2*160+(v-.42)**2*38));
-    const tone=Math.round(THREE.MathUtils.clamp(225+grain*13+fine*7-knot*26,170,252));
+    // Baked edge darkening, worn bevel and two inset fasteners per plank.
+    const edge=Math.min(u,1-u,v*4,(1-v)*4);
+    const bevel=edge<.022?-56:edge<.051?25:0;
+    const nail=Math.hypot(u-.5,(Math.min(v,1-v)-.16)*4.8);
+    const hardware=nail<.055?-123:nail<.085?-48:0;
+    const tone=Math.round(THREE.MathUtils.clamp(222+grain*15+fine*8-knot*31+bevel+hardware,58,252));
     const i=(y*size+x)*4;data[i]=tone;data[i+1]=Math.round(tone*.98);data[i+2]=Math.round(tone*.93);data[i+3]=255;
   }
   const t=new THREE.DataTexture(data,size,size,THREE.RGBAFormat);

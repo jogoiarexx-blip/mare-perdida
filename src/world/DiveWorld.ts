@@ -1,3 +1,5 @@
+import { coastalSurface } from '../render/CoastalSurface';
+import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
 import {combine} from '../render/DetailGeometry';
 import {diveNodes,seabedHeight,validDiveId,hasWreckRoom,wreckWall,type DiveNode} from './DiveLayout';
@@ -9,6 +11,7 @@ export function seabedGeometry(seed:number,tx:number,tz:number,segments:number){
 }
 export class DiveWorld{
  readonly group=new THREE.Group();
+ private wet=false;
  private tiles=new Map<string,Tile>();private used=new Set<string>();
  private readonly floorMat=new THREE.MeshStandardMaterial({color:0x897f66,roughness:1});
  private readonly algae=combine(Array.from({length:5},(_,i)=>new THREE.BoxGeometry(.085,.65+i*.11,.045).rotateZ((i-2)*.17).rotateY(i*1.9).translate((i-2)*.11,.34+i*.04,0)));
@@ -20,7 +23,11 @@ export class DiveWorld{
  private readonly rareChest=combine([new THREE.BoxGeometry(.85,.45,.62).translate(0,.23,0),new THREE.BoxGeometry(.9,.12,.67).translate(0,.48,0),new THREE.BoxGeometry(.16,.2,.08).translate(0,.32,.35)]);
  private readonly rareMat=new THREE.MeshStandardMaterial({color:0xc2a45c,metalness:.35,roughness:.6});
  private readonly coralMat=new THREE.MeshStandardMaterial({color:0xcd846e});private readonly dummy=new THREE.Object3D();
- constructor(private seed:number,private low:boolean){this.group.visible=false;}
+ private readonly tide={value:0};
+ constructor(private seed:number,private low:boolean,field?:THREE.DataTexture){
+  this.group.visible=false;
+  if(field)coastalSurface(this.floorMat,field,this.tide);
+ }
  get loadedCount(){return this.tiles.size;}
  reset(seed:number,low:boolean,ids:readonly string[]=[]){this.clear();this.seed=seed;this.low=low;this.used.clear();for(const id of ids)if(validDiveId(id))this.used.add(id);}
  serialize(){return [...this.used].sort();}
@@ -28,12 +35,34 @@ export class DiveWorld{
  private remove(t:Tile){this.group.remove(t.root);t.floor.geometry.dispose();for(const o of t.root.children)if(o instanceof THREE.InstancedMesh)o.dispose();t.root.clear();}
  private clear(){for(const t of this.tiles.values())this.remove(t);this.tiles.clear();}
  update(x:number,z:number,wet:boolean,budget=1){
-  this.group.visible=wet;const cx=Math.floor(x/64),cz=Math.floor(z/64);
+  this.wet=wet;this.group.visible=wet;const cx=Math.floor(x/64),cz=Math.floor(z/64);
   for(const [key,t] of this.tiles){const [tx,tz]=key.split(':').map(Number);if(Math.abs(tx-cx)>1||Math.abs(tz-cz)>1){this.remove(t);this.tiles.delete(key);}}
   if(!wet)return;
   for(const [dx,dz] of [[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,-1],[-1,1],[1,1]]){
    if(budget<=0)break;const tx=cx+dx,tz=cz+dz,key=tx+':'+tz;if(this.tiles.has(key))continue;
    this.tiles.set(key,this.create(tx,tz));budget--;
+  }
+ }
+ prepareView(view:Visibility,belowSurface:boolean,time=0){
+  this.tide.value=(time*.035)%2;
+  // Only visibility changes. Nodes, wreck collisions and streaming remain active.
+  this.group.visible=this.wet && belowSurface;
+  if(!this.group.visible){
+   if(this.wet)view.occluded+=this.tiles.size;
+   return;
+  }
+  for(const t of this.tiles.values()){
+   const base=t.root.position;
+   t.root.visible=view.visible(base.x+32,-10,base.z+32,48);
+   if(!t.root.visible)continue;
+   for(const child of t.root.children){
+    if(!(child instanceof THREE.Mesh))continue;
+    const bounds=child instanceof THREE.InstancedMesh?child:child.geometry;
+    if(!bounds.boundingSphere)bounds.computeBoundingSphere();
+    const b=bounds.boundingSphere!;
+    child.visible=view.visible(base.x+child.position.x+b.center.x,child.position.y+b.center.y,
+      base.z+child.position.z+b.center.z,b.radius);
+   }
   }
  }
  private create(tx:number,tz:number):Tile{

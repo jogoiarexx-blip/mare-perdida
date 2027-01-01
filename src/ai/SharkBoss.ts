@@ -49,6 +49,7 @@ export class SharkBoss {
     this.tailMesh.position.set(0,-.12,1.45);
     const gills=new THREE.Mesh(sharkGills(),new THREE.MeshStandardMaterial({color:0x253641,roughness:.82}));
     this.mesh.add(body, belly, eyes, this.tailMesh,gills);
+    this.mesh.position.copy(this.position);
     scene.add(this.mesh);
 
     this.warningRing = new THREE.Mesh(

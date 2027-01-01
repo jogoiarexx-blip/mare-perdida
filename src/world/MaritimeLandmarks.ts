@@ -66,6 +66,9 @@ export class MaritimeLandmarkManager {
   private readonly geos = new Map<MaritimeLandmarkKind, THREE.BufferGeometry>();
   private readonly mats = new Map<MaritimeLandmarkKind, THREE.MeshStandardMaterial>();
   private seed: number;
+  private readonly nearby:MaritimeLandmarkSpec[]=[];
+  private cachedX=Infinity;
+  private cachedZ=Infinity;
 
   constructor(seed: number) {
     this.seed = seed;
@@ -132,6 +135,8 @@ export class MaritimeLandmarkManager {
       this.group.remove(item.mesh);
     }
     this.loaded.clear();
+    this.cachedX=Infinity;
+    this.nearby.length=0;
   }
 
   get activeCount(): number {
@@ -143,15 +148,19 @@ export class MaritimeLandmarkManager {
     const keep = new Set<string>();
     const candidates: MaritimeLandmarkSpec[] = [];
 
-    for (let dz = -2; dz <= 2; dz++) {
-      for (let dx = -2; dx <= 2; dx++) {
-        const spec = landmarkForSector(this.seed, center.cx + dx, center.cz + dz);
-        if (!spec) continue;
-        const dist = Math.hypot(spec.x - x, spec.z - z);
-        if (dist <= 240) {
-          candidates.push(spec);
-        }
+    // Generate the 25 sector layouts only on cell changes. Recheck exact
+    // distances every tick, including the 240 m cutoff and nearest-four order.
+    if(center.cx!==this.cachedX || center.cz!==this.cachedZ){
+      this.cachedX=center.cx;
+      this.cachedZ=center.cz;
+      this.nearby.length=0;
+      for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){
+        const spec=landmarkForSector(this.seed,center.cx+dx,center.cz+dz);
+        if(spec)this.nearby.push(spec);
       }
+    }
+    for(const spec of this.nearby){
+      if((spec.x-x)**2+(spec.z-z)**2<=240**2)candidates.push(spec);
     }
 
     candidates.sort((a, b) => (a.x - x) ** 2 + (a.z - z) ** 2 - ((b.x - x) ** 2 + (b.z - z) ** 2));

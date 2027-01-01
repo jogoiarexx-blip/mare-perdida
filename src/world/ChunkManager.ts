@@ -1,3 +1,5 @@
+import { coastalSurface } from '../render/CoastalSurface';
+import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
 import { chunkAt,chunkKey,chunkRadius,desiredChunks,islandForChunk,islandHeight,islandBiome,type IslandSpec } from './ChunkLayout';
 import { palmCrown,ruinGeometry,vegetationLod,coastalRock } from './IslandGeometry';
@@ -36,11 +38,12 @@ export class ChunkManager {
   private readonly ruinMat=new THREE.MeshStandardMaterial({color:0x88857a,roughness:1});
   private readonly tint=new THREE.Color();
   private readonly rockGeo=coastalRock();
-  private readonly trunkMat=new THREE.MeshStandardMaterial({color:0x8d6744,roughness:.95});
-  private readonly crownMat=new THREE.MeshStandardMaterial({color:0x46844b,roughness:.9,side:THREE.DoubleSide});
+  private readonly trunkMat=new THREE.MeshStandardMaterial({color:0x9f7144,roughness:.95});
+  private readonly crownMat=new THREE.MeshStandardMaterial({color:0x69a449,roughness:.9,side:THREE.DoubleSide});
   private readonly rockMat=new THREE.MeshStandardMaterial({color:0x827b6d,roughness:1});
   private readonly dummy=new THREE.Object3D();
-  constructor(seed:number,low:boolean,useWorker=false){this.seed=seed;this.low=low;
+  constructor(seed:number,low:boolean,useWorker=false,field?:THREE.DataTexture){this.seed=seed;this.low=low;
+    if(field)coastalSurface(this.terrainMat,field);
     if(useWorker&&typeof Worker!=='undefined')try{
       this.worker=new Worker(new URL('./chunk.worker.ts',import.meta.url),{type:'module'});
       this.worker.onmessage=({data}:MessageEvent<ChunkResponse>)=>{
@@ -104,6 +107,21 @@ export class ChunkManager {
       // Solo distante não participa da passagem de sombras.
       v.terrain.receiveShadow=detailed;
     }
+  }
+  // Independent from the streaming queue. Keep close shadow casters even
+  // when the camera is facing away from them.
+  prepareView(view:Visibility,eye:THREE.Vector3,shadows:boolean):IslandSpec|null{
+    let closest:IslandSpec|null=null, best=Infinity;
+    for(const chunk of this.chunks.values()){
+      const v=chunk.island;
+      if(!v)continue;
+      const s=v.spec, d2=(eye.x-s.x)**2+(eye.z-s.z)**2;
+      v.root.visible=d2<(105+s.radius)**2 && (
+        (shadows && d2<(s.radius+28)**2) || view.visible(s.x,3,s.z,s.radius+5)
+      );
+      if(v.root.visible && d2<best){best=d2;closest=s;}
+    }
+    return closest;
   }
   /** Broadphase conservadora: ignora testes individuais quando a jangada está em mar aberto. */
   hasLandNear(x:number,z:number,radius:number):boolean{
@@ -218,6 +236,9 @@ export class ChunkManager {
     palms[0].geometry=level===0?this.trunkGeo:this.simpleTrunkGeo;
     palms[1].geometry=level===0&&!this.low?this.crownGeo:this.simpleCrownGeo;
     rocks[0].geometry=level===0&&!this.low?this.rockGeo:this.simpleRockGeo;
+    for(const m of palms)m.castShadow=level===0&&!this.low;
+    rocks[0].castShadow=level===0&&!this.low;
+    v.ruin.castShadow=level===0&&!this.low;
     for(const kind of ['bush','chest'] as const)for(const m of v.batches.get(kind)!)m.visible=level===0&&m.count>0;
   }
   private refreshResources(v:IslandView):void{

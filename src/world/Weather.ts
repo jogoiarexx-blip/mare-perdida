@@ -23,12 +23,13 @@ export class WeatherSystem {
   readonly hemiLight: THREE.HemisphereLight;
   weather: WeatherKind = 'limpo';
   stormFactor = 0;
+  daylight = 1;
 
-  private readonly daySky = new THREE.Color(0x91c9e5);
-  private readonly duskSky = new THREE.Color(0xf2a76c);
+  private readonly daySky = new THREE.Color(0xa6daef);
+  private readonly duskSky = new THREE.Color(0xff9459);
   private readonly nightSky = new THREE.Color(0x102139);
   private readonly rainSky = new THREE.Color(0x617483);
-  private readonly warmSun = new THREE.Color(0xffb176);
+  private readonly warmSun = new THREE.Color(0xff9d53);
   private readonly daySun = new THREE.Color(0xfff3db);
   private readonly moonSun = new THREE.Color(0x91b9eb);
   private weatherElapsed=0;
@@ -41,6 +42,8 @@ export class WeatherSystem {
     this.sunLight = new THREE.DirectionalLight(0xfff5dc, 1.5);
     this.sunLight.position.set(28, 42, 18);
     this.sunLight.castShadow = true;
+    this.sunLight.shadow.normalBias=.028;
+    this.sunLight.shadow.bias=-.00018;
     const shadowSize = highQuality ? 1024 : 512;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 5;
@@ -56,6 +59,8 @@ export class WeatherSystem {
     scene.background = this.currentSky;
     scene.fog = new THREE.FogExp2(this.currentSky.getHex(), 0.008);
   }
+
+  get horizon(){return this.currentSky;}
 
   setWeather(kind: WeatherKind): void {
     this.weather = kind;
@@ -76,10 +81,11 @@ export class WeatherSystem {
     this.sunLight.target.position.set(anchorX, 0, anchorZ);
 
     const dayAmount = THREE.MathUtils.clamp((sunElev + 0.15) / 0.55, 0, 1);
+    this.daylight=dayAmount;
     const duskAmount = THREE.MathUtils.clamp(1 - Math.abs(sunElev) * 4.2, 0, 1);
 
     this.currentSky.copy(this.nightSky).lerp(this.daySky, dayAmount);
-    this.currentSky.lerp(this.duskSky, duskAmount * 0.55);
+    this.currentSky.lerp(this.duskSky, duskAmount * 0.78);
     if (this.stormFactor > 0.05) {
       this.currentSky.lerp(this.rainSky, this.stormFactor * 0.7);
     }
@@ -91,12 +97,12 @@ export class WeatherSystem {
     }
 
     this.sunLight.color.copy(this.moonSun).lerp(this.daySun, dayAmount).lerp(this.warmSun, duskAmount * 0.68);
-    this.sunLight.intensity = THREE.MathUtils.lerp(0.28, 1.55, dayAmount) * (1 - this.stormFactor * 0.35);
+    this.sunLight.intensity = THREE.MathUtils.lerp(0.28, 1.9, dayAmount) * (1 - this.stormFactor * 0.35);
     // Clarão distante e suave, mais frequente durante tempestades sem criar luz extra.
     const cycle = this.weather === 'tempestade' ? 11 : 23;
     const peak = this.weather === 'tempestade' ? 8 : 17;
     const hasStorm = (this.weather === 'chuva' || this.weather === 'tempestade') && this.stormFactor > 0.35;
     const lightning = hasStorm ? Math.max(0, 1 - Math.abs((this.weatherElapsed % cycle) - peak) * 2.2) : 0;
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.38, 0.82, dayAmount) + lightning * (this.weather === 'tempestade' ? 0.45 : 0.22);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.4, 1.04, dayAmount) + lightning * (this.weather === 'tempestade' ? 0.45 : 0.22);
   }
 }

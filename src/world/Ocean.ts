@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import type { IslandSpec } from './ChunkLayout';
+import { marineNoise } from '../render/SeaSky';
 
 /**
  * Altura analítica determinística das ondas em metros, compartilhada entre simulação e render.
@@ -44,11 +46,11 @@ vec3 seaWave(vec2 p) {
 `;
 
 export function oceanSegments(lowQuality: boolean): number {
-  return lowQuality ? 64 : 112;
+  return lowQuality ? 52 : 84;
 }
 
 /** Superfície marítima: malha estática, movimento e normais analíticas no vertex shader.
- * A simulação continua independente da renderização; não há textura ou render target adicional.
+ * A simulação continua independente da renderização; textura compartilhada com o céu, sem render target adicional.
  */
 export class OceanRenderer {
   readonly mesh: THREE.Mesh;
@@ -57,16 +59,40 @@ export class OceanRenderer {
   private readonly storm = { value: 0 };
   private readonly phase = {value:new THREE.Vector3()};
   private readonly ripplePhase = {value:new THREE.Vector2()};
-  private readonly gridSnap = 2;
+  private readonly gridSnap: number;
+  private readonly field: THREE.DataTexture;
+  private readonly ownsField: boolean;
+  private readonly drift={value:new THREE.Vector2()};
+  private readonly bank={value:new THREE.Vector3()};
+  private readonly sky={value:new THREE.Color(0x91c9e5)};
 
-  constructor(lowQuality = false) {
+  constructor(lowQuality = false, field?: THREE.DataTexture) {
+    this.field=field??marineNoise();
+    this.ownsField=!field;
     const segments = oceanSegments(lowQuality);
+    // Snap to a whole grid cell so that recentering does not resample the waves.
+    this.gridSnap = lowQuality?3:2;
     this.geometry = new THREE.PlaneGeometry(220, 220, segments, segments);
     this.geometry.rotateX(-Math.PI / 2);
+    // Keep the original ~2 m spacing near the player and widen only the
+    // outer band, where the waves fade into the horizon.
+    const pos=this.geometry.getAttribute('position');
+    const inner=lowQuality?10:21;
+    const outerStep=(110-inner*this.gridSnap)/(segments/2-inner);
+    const remap=(v:number)=>{
+      const k=Math.round(Math.abs(v)*segments/220);
+      return Math.sign(v)*(Math.min(k,inner)*this.gridSnap+Math.max(0,k-inner)*outerStep);
+    };
+    for(let i=0;i<pos.count;i++)pos.setXYZ(i,remap(pos.getX(i)),0,remap(pos.getZ(i)));
     this.material = new THREE.MeshStandardMaterial({
-      color: 0xffffff, roughness: 0.29, metalness: 0.02,
+      color: 0xffffff, roughness: 0.25, metalness: 0.02, side: THREE.DoubleSide,
     });
+    this.material.customProgramCacheKey=()=>lowQuality?'sea-low':'sea-high';
     this.material.onBeforeCompile = shader => {
+      shader.uniforms.uField={value:this.field};
+      shader.uniforms.uDrift=this.drift;
+      shader.uniforms.uBank=this.bank;
+      shader.uniforms.uSky=this.sky;
       shader.uniforms.uSeaPhase = this.phase;
       shader.uniforms.uRipplePhase=this.ripplePhase;
       shader.uniforms.uSeaStorm = this.storm;
@@ -80,6 +106,9 @@ export class OceanRenderer {
           vSeaPosition = vec3(position.x, seaData.x, position.z);`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
+          uniform sampler2D uField;
+          uniform vec2 uDrift;
+          uniform vec3 uBank, uSky;
           uniform vec2 uRipplePhase;
           uniform float uSeaStorm;
           varying vec3 vSeaPosition;`)
@@ -88,16 +117,38 @@ export class OceanRenderer {
           float crest = clamp(vSeaPosition.y / (amp * 2.07) * 0.5 + 0.5, 0.0, 1.0);
           float dist = length(vViewPosition);
           float detailFade = 1.0 - smoothstep(12.0, 68.0, dist);
-          float ripple = sin(vSeaPosition.x*2.2+vSeaPosition.z*1.8+uRipplePhase.x);
-          float crossRipple = sin(vSeaPosition.x*0.9-vSeaPosition.z*2.4+uRipplePhase.y);
-          float weave = ripple*0.58+crossRipple*0.42;
-          float fleck = smoothstep(0.25,0.87,weave);
-          vec3 seaColor = mix(vec3(0.012,0.075,0.14), vec3(0.035,0.36,0.37), smoothstep(0.1,0.9,crest));
-          seaColor += vec3(0.009,0.035,0.042)*weave*detailFade;
-          float foam = smoothstep(0.77-uSeaStorm*0.07,0.97,crest)*fleck*detailFade;
-          float rim = smoothstep(18.0,100.0,dist);
-          seaColor = mix(seaColor,vec3(0.065,0.25,0.31),rim*0.48);
-          diffuseColor.rgb *= mix(seaColor,vec3(0.79,0.89,0.87),foam*0.85);`);
+          vec2 st=vSeaPosition.xz*(1./9.)+uDrift;
+          vec4 waves=texture2D(uField,st);
+          vec2 slope=waves.gb-.5;
+          float lace=waves.r;
+          ${lowQuality?'':`
+          vec4 chop=texture2D(uField,vec2(st.y,-st.x)*3.+uRipplePhase*.15915494);
+          slope+=vec2(-chop.b+.5,chop.g-.5)*.5;
+          lace=waves.r*.62+chop.r*.38;`}
+          float shore=length(vSeaPosition.xz-uBank.xy)-uBank.z;
+          float shoal=(1.-smoothstep(-1.,9.,shore+lace*2.));
+          float breaker=(1.-smoothstep(.1,2.6,abs(shore+.6+(lace-.5)*5.)));
+          vec3 deep=mix(vec3(.004,.062,.145),vec3(.012,.31,.36),smoothstep(.07,.96,crest));
+          vec3 seaColor=mix(deep,vec3(.036,.59,.51),shoal*.86);
+          seaColor*=.84+lace*.3;
+          float foam=smoothstep(.79-uSeaStorm*.1,.99,crest)*smoothstep(.52,.7,lace);
+          foam=max(foam,breaker*smoothstep(.43,.65,lace));
+          seaColor=mix(seaColor,vec3(.8,.98,.96),foam*.91);
+          diffuseColor.rgb *= gl_FrontFacing?seaColor:vec3(.06,.31,.37);`)
+        .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+          vec3 rippleNormal=mat3(viewMatrix)*vec3(slope.x,0.,slope.y);
+          normal=normalize(normal+rippleNormal*faceDirection*(.17+uSeaStorm*.1)*detailFade);`)
+        .replace('#include <opaque_fragment>', `
+          float fresnel=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),4.);
+          float haze=smoothstep(56.,104.,dist);
+          if(gl_FrontFacing){
+            vec3 reflection=uSky*vec3(.58,.83,1.);
+            outgoingLight=mix(outgoingLight,reflection,(.036+.59*fresnel)*(1.-foam));
+            outgoingLight=mix(outgoingLight,uSky,haze);
+          }else{
+            outgoingLight+=uSky*vec3(.3,.77,.84)*(.76-fresnel*.6)*(.7+lace*.6);
+          }
+          #include <opaque_fragment>`);
     };
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.receiveShadow = true;
@@ -106,17 +157,26 @@ export class OceanRenderer {
     if (this.geometry.boundingSphere) this.geometry.boundingSphere.radius += 2;
   }
 
-  update(centerX: number, centerZ: number, timeSec: number, stormFactor: number): void {
+  update(centerX: number, centerZ: number, timeSec: number, stormFactor: number, horizon?: THREE.Color, island?: IslandSpec|null): void {
     const x = Math.round(centerX / this.gridSnap) * this.gridSnap;
     const z = Math.round(centerZ / this.gridSnap) * this.gridSnap;
     this.mesh.position.set(x, 0, z);
-    const [a,b,c,d,e]=oceanPhases(x,z,timeSec);
-    this.phase.value.set(a,b,c);this.ripplePhase.value.set(d,e);
+    const [a,b,c]=oceanPhases(x,z,timeSec);
+    this.phase.value.set(a,b,c);
+    // st already includes the snapped origin. Apply only time to the second layer.
+    this.ripplePhase.value.set((-timeSec*.37)%(2*Math.PI),(timeSec*.49)%(2*Math.PI));
     this.storm.value = stormFactor;
+    this.drift.value.set((x/9+timeSec*.027)%1,(z/9-timeSec*.019)%1);
+    if(horizon)this.sky.value.copy(horizon);
+    // Fade to open ocean when the nearest island is outside the visible bank.
+    if(island && Math.hypot(island.x-x,island.z-z)<140){
+      this.bank.value.set(island.x-x,island.z-z,island.radius*(island.id==='island:0:-1'?.88:.84));
+    }else this.bank.value.set(0,0,-100);
   }
 
   dispose(): void {
     this.geometry.dispose();
     this.material.dispose();
+    if(this.ownsField)this.field.dispose();
   }
 }

@@ -1,4 +1,5 @@
 import type {FloatView} from '../net/EconomyProtocol';
+import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
 import { combine } from '../render/DetailGeometry';
 import { detailedAtDistance, wreckHull, wreckCabin, wreckRails } from './MaritimeModels';
@@ -40,6 +41,9 @@ export class SectorManager {
   private spawnTimer = 0;
   private readonly flotsamById=new Map<string,FlotsamEntity>();
   private readonly meshPool=new Map<FlotsamKind,THREE.Mesh[]>();
+  private readonly batches=new Map<THREE.BufferGeometry,THREE.InstancedMesh>();
+  private readonly casters=new Map<THREE.BufferGeometry,THREE.InstancedMesh>();
+  private readonly transform=new THREE.Matrix4();
   private wreckDetails: THREE.Group | null = null;
   private readonly distantPlastic = new THREE.CylinderGeometry(.18,.22,.50,6);
   private readonly distantCrate = new THREE.BoxGeometry(.85,.72,.85);
@@ -177,7 +181,6 @@ export class SectorManager {
 
   private recycle(f:FlotsamEntity):void{
     this.flotsamById.delete(f.id);
-    this.group.remove(f.mesh);
     if(f.mesh instanceof THREE.Mesh){
       let pool=this.meshPool.get(f.kind);if(!pool){pool=[];this.meshPool.set(f.kind,pool);}
       if(pool.length<34)pool.push(f.mesh);
@@ -227,7 +230,6 @@ export class SectorManager {
 
     mesh.castShadow = true;
     mesh.position.set(x, 0, z);
-    this.group.add(mesh);
     const entity:FlotsamEntity={
       id: `flt_${this.spawnSeq++}`,
       kind,
@@ -292,6 +294,54 @@ export class SectorManager {
     }
   }
 
+  prepareView(view:Visibility, shadows:boolean){
+    // One draw per geometry and shadow state. Logical meshes remain available
+    // to the hook, recycling pool and network, but are not scene children.
+    for(const batch of this.batches.values())batch.count=0;
+    for(const batch of this.casters.values())batch.count=0;
+    const anchor=this.flotsam[0];
+    const x=anchor?Math.floor(anchor.x/128)*128:0;
+    const z=anchor?Math.floor(anchor.z/128)*128:0;
+    for(const f of this.flotsam){
+      const mesh=f.mesh;
+      if(!(mesh instanceof THREE.Mesh))continue;
+      const p=mesh.position;
+      const cast=shadows && mesh.castShadow;
+      if(!cast && !view.visible(p.x,p.y,p.z,.85,true))continue;
+      const groups=cast?this.casters:this.batches;
+      let batch=groups.get(mesh.geometry);
+      if(!batch){
+        // Same upper bound as the local spawn limit and P2P snapshot.
+        batch=new THREE.InstancedMesh(mesh.geometry,mesh.material,34);
+        batch.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        batch.name='flotsam-'+f.kind;
+        batch.count=0;
+        batch.castShadow=cast;
+        groups.set(mesh.geometry,batch);
+        this.group.add(batch);
+      }
+      this.transform.makeRotationFromQuaternion(mesh.quaternion);
+      this.transform.setPosition(p.x-x,p.y,p.z-z);
+      batch.setMatrixAt(batch.count++,this.transform);
+    }
+    this.finishBatches(this.batches,x,z);
+    this.finishBatches(this.casters,x,z);
+    for(const poi of this.pois){
+      const p=poi.mesh.position;
+      poi.mesh.visible=(shadows && poi.id==='destrocos_radio') || view.visible(p.x,p.y+1.4,p.z,4,true);
+    }
+  }
+
+  private finishBatches(groups:Map<THREE.BufferGeometry,THREE.InstancedMesh>,x:number,z:number){
+    for(const batch of groups.values()){
+      batch.visible=batch.count>0;
+      if(!batch.visible)continue;
+      batch.position.set(x,0,z);
+      batch.instanceMatrix.needsUpdate=true;
+      batch.computeBoundingSphere();
+    }
+  }
+
   floatViews():FloatView[]{
     return this.flotsam.map(f=>({id:f.id,kind:f.kind,x:Math.round(f.x*100)/100,z:Math.round(f.z*100)/100,rotY:Math.atan2(Math.sin(f.rotY),Math.cos(f.rotY))}));
   }
@@ -306,7 +356,7 @@ export class SectorManager {
         const geo=v.kind==='madeira'?this.woodGeo:v.kind==='plastico'?this.plasticGeo:v.kind==='folha'?this.leafGeo:v.kind==='caixote'?this.crateGeo:this.barrelGeo;
         const mat=v.kind==='madeira'?this.woodMat:v.kind==='plastico'?this.plasticMat:v.kind==='folha'?this.leafMat:v.kind==='caixote'?this.crateMat:this.barrelMat;
         const mesh=this.takeMesh(v.kind,geo,mat);if(v.kind==='plastico')mesh.rotation.z=Math.PI/2;
-        f={...v,mesh,loot:[]};this.group.add(mesh);this.flotsam.push(f);this.flotsamById.set(v.id,f);
+        f={...v,mesh,loot:[]};this.flotsam.push(f);this.flotsamById.set(v.id,f);
       }
       f.x=v.x;f.z=v.z;f.rotY=v.rotY;
       f.mesh.position.set(v.x,getWaveHeight(v.x,v.z,time,storm)-.03,v.z);f.mesh.rotation.y=v.rotY;
@@ -322,6 +372,9 @@ export class SectorManager {
   }
 
   dispose(): void {
+    for(const batch of this.batches.values())batch.dispose();
+    for(const batch of this.casters.values())batch.dispose();
+    this.batches.clear();this.casters.clear();
     this.meshPool.clear();this.flotsamById.clear();
     this.group.clear();this.flotsam.length=0;
     this.distantPlastic.dispose();
