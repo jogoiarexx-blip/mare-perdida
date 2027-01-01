@@ -322,7 +322,17 @@ export class Game {
     };
     this.hud.onOpenPanel = (tab) => this.openPanel(tab);
     this.hud.onOpenMenu = () => this.openPauseMenu();
-    this.hud.onNavigation=(action)=>{if(!this.started||this.modals.isOpen())return;if(this.peerSession&&!this.peerSession.host&&action!=='ancora')return;if(this.peerSession&&!['row','ancora','vela','farol_nav'].includes(action))return;if(action==='row')this.toggleRowing();else if(action==='motor')this.toggleMotor();else if(action==='farol_nav')this.toggleEquipment('farol_nav');else this.toggleNavModule(action);};
+    this.hud.onNavigation=(action)=>{
+      if(!this.started||this.modals.isOpen())return;
+      if(this.peerSession&&!this.peerSession.host&&action!=='ancora'){
+        this.hud.pushToast('O anfitrião pilota. Você pode usar a âncora ou abastecer o motor.','info');
+        return;
+      }
+      if(action==='row')this.toggleRowing();
+      else if(action==='motor')this.toggleMotor();
+      else if(action==='farol_nav')this.toggleEquipment('farol_nav');
+      else this.toggleNavModule(action);
+    };
     this.hud.onPerformanceChange=visible=>{this.options.showFps=visible;this.store.saveOptions(this.options);};
     this.hud.onTouchMove = (x, y) => {
       this.touchMoveX = x;
@@ -1175,6 +1185,11 @@ export class Game {
       const itemId = slot?.itemId;
       this.heldTools.trigger(itemId);
       if (itemId === 'remo') { this.toggleRowing(); return; }
+      if (itemId === 'combustivel') {
+        if(this.peerSession.host)this.refuelMotor();
+        else this.exploreAction({kind:'station',station:'motor'});
+        return;
+      }
       if (itemId === 'isca') {
         const dir = new THREE.Vector3();
         this.camera.getWorldDirection(dir);
@@ -1384,7 +1399,12 @@ export class Game {
         if(!mod||Math.abs(p.y-this.raftRenderer.root.position.y-.21)>1||
           !this.raftGrid.getFoundation(Math.round(local.x),Math.round(local.y)))
           return {ok:false,reason:'Aproxime-se da estação no convés.'};
-        if(command.station==='purificador'){
+        if(command.station==='motor'){
+          if((mod.fuel??0)>MOTOR_CAPACITY-FUEL_SECONDS)return {ok:false,reason:'Tanque quase cheio.'};
+          if(!inventory.consumeItems([{itemId:'combustivel',count:1}]))return {ok:false,reason:'Fabrique combustível artesanal na mochila.'};
+          mod.fuel=(mod.fuel??0)+FUEL_SECONDS;
+          this.hud.pushToast('Motor abastecido · '+Math.ceil(mod.fuel)+' s','success');
+        }else if(command.station==='purificador'){
           if(inventory.addItem('agua_pura',1).overflow)return {ok:false,reason:'Mochila cheia.'};
           this.bus.emit('waterPurified',{count:1});
         }else if(command.station==='radio'){
@@ -1494,7 +1514,7 @@ export class Game {
       this.openPanel('bau');
       return;
     }
-    if(mod&&(mod.kind==='purificador'||mod.kind==='radio'||mod.kind==='cama')&&this.isOnDeck()){
+    if(mod&&(mod.kind==='purificador'||mod.kind==='radio'||mod.kind==='cama'||mod.kind==='motor')&&this.isOnDeck()){
       return this.exploreAction({kind:'station',station:mod.kind});
     }
     this.collectPeerNearby();
@@ -1869,6 +1889,9 @@ export class Game {
   }
 
   private toggleRowing():void{
+    if(this.peerSession&&!this.peerSession.host){
+      this.hud.pushToast('O anfitrião controla o remo. Use H para pedir a âncora.','info');return;
+    }
     if(this.rowing){this.rowing=false;this.resetMenuInput();this.hud.pushToast('Remo guardado.','info');return;}
     if(!this.isOnDeck()){this.hud.pushToast('Suba na jangada antes de remar.','warn');return;}
     if(!this.inventory.getItemCount('remo')){this.hud.pushToast('Fabrique um remo na mochila: 2 madeiras + 1 plástico.','warn');return;}
@@ -2603,7 +2626,11 @@ export class Game {
 
     let peerCompass = this.peerSession ? this.peerSession.status : compassText;
     if(this.peerSession){
-      if(this.isOnDeck())peerCompass+=' · Proa '+cardinal(hd)+' '+Math.round(hd)+'°';
+      if(this.isOnDeck()){
+        peerCompass+=' · Proa '+cardinal(hd)+' '+Math.round(hd)+'°';
+        if(fuel!==undefined)peerCompass+=' · Motor '+Math.ceil(fuel)+' s';
+        if(this.raftGrid.isAnchorDropped())peerCompass+=' · Ancorada';
+      }
       const target=this.greenCampaign.target(this.greenTarget());
       if(target)peerCompass+=' · '+target.label+' '+Math.round(Math.hypot(target.x-this.player.position.x,target.z-this.player.position.z))+' m '+cardinal(bearing(target.x-this.player.position.x,target.z-this.player.position.z));
       else if(this.quests.states.get('M06')?.status==='ACTIVE')peerCompass+=' · Ancore na primeira ilha';
@@ -2647,19 +2674,22 @@ export class Game {
       if(point)return '[E/Ação] '+point.action;
       const green=this.greenCampaign.nearby(this.greenTarget(),this.player.position);
       if(green)return '[E/Ação] '+green.label;
-      if(this.fauna.nearestLoot(this.player.position))return '[E/Ação] Recolher carne da caça';
+      if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
       if(this.player.underwater){const p=this.player.position,dn=this.dive.nearest(p.x,p.y,p.z);if(dn)return '[E/Ação] '+dn.label;}
+      const poi=this.sector.pois.find(p=>!p.looted&&Math.hypot(p.x-this.player.position.x,p.z-this.player.position.z)<=5.2);
+      if(poi)return poi.id==='boia_vermelha'?'[E/Ação] Inspecionar boia':'[E/Ação] Recuperar peças do rádio';
       const rNode=this.chunks.nearestResource(this.player.position.x,this.player.position.z,this.player.position.y);
       if(rNode)return '[E/Ação] '+rNode.label;
-      if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
+      if(this.fauna.nearestLoot(this.player.position))return '[E/Ação] Recolher carne da caça';
       const nearby=this.findNearestModule(2.6);
       if(nearby?.kind==='bau')return '[E/Ação] Abrir baú compartilhado';
       if(this.isOnDeck()){
+        if(nearby?.kind==='motor')return this.peerSession.host?'[E/Ação] Abastecer · [K/Motor] Pilotar':'[E/Ação] Abastecer motor';
         if(nearby?.kind==='purificador')return '[E/Ação] Purificar água';
         if(nearby?.kind==='radio')return '[E/Ação] Sintonizar rádio';
         if(nearby?.kind==='cama')return '[E/Ação] Descansar';
       }
-      return this.peerSession.host?'P2P · E: coletar/baú · Click: lança/isca · I: mochila · B: construir':'P2P · E: coletar/baú · Click: lança/isca · I: mochila · B: construir';
+      return '[E/Ação] Coletar · [J] Diário · [I] Mochila · [B] Construir';
     }
     if(this.rowing||this.helmKey)return this.raftGrid.isAnchorDropped()?'Âncora baixada — [H] recolher · [E/Ação] sair':(this.rowing?'Remo':this.raftGrid.modules.get(this.helmKey??'')?.kind==='motor'?'Motor':'Leme')+' · W/S avançar/recuar · A/D virar · [E/Ação] sair';
     if(this.canBoardRaft())return '[E/Ação] Subir na jangada';

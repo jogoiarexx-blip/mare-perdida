@@ -8,6 +8,7 @@ import {LighthouseView} from '../../src/world/LighthouseView';
 import {Discovery,minimapSvg} from '../../src/world/Navigation';
 import {ExploreQueue} from '../../src/net/ExploreQueue';
 import {readExplore,type ExploreRequest,type ExploreState} from '../../src/net/ExploreProtocol';
+import {readWorld,type WorldPacket} from '../../src/net/RaftProtocol';
 import {PresenceSession} from '../../src/net/PresenceSession';
 import type {PeerLink} from '../../src/net/PeerLink';
 
@@ -81,9 +82,9 @@ function state():ExploreState{
 describe('Exploração da dupla',()=>{
   it('só aceita interações conhecidas',()=>{
     const request={type:'exploreRequest',v:1,seq:1,actionId:'exp_1'};
-    for(const command of [{kind:'lighthouse',siteId:'farol_luz'},{kind:'station',station:'radio'},{kind:'green',point:'green_stock'}])
+    for(const command of [{kind:'lighthouse',siteId:'farol_luz'},{kind:'station',station:'radio'},{kind:'station',station:'motor'},{kind:'green',point:'green_stock'}])
       expect(readExplore({...request,command})).toEqual({...request,command});
-    for(const command of [{kind:'lighthouse',siteId:'M01'},{kind:'station',station:'motor'},{kind:'green',point:'green_anchor'}])
+    for(const command of [{kind:'lighthouse',siteId:'M01'},{kind:'station',station:'leme'},{kind:'green',point:'green_anchor'}])
       expect(readExplore({...request,command})).toBeNull();
   });
   it('reenvia sem duplicar e ignora confirmações atrasadas',()=>{
@@ -129,4 +130,44 @@ describe('Exploração da dupla',()=>{
     expect(sent[2]).toMatchObject({ack:43,ok:false,reason:'Falta sucata',actionId:'exp_4'});
     peer.close();
   });
+});
+
+it('liga as duas sessões pelo protocolo real e entrega dois pedidos com uma recusa única',()=>{
+  const receive=new Map<string,(packet:WorldPacket)=>void>();
+  function link(role:'host'|'guest'){
+    return {
+      role,presenceReady:true,onPose(){},close(){},
+      onWorld(fn:(packet:WorldPacket)=>void){receive.set(role,fn);},
+      sendWorld(packet:WorldPacket){
+        const wire=readWorld(JSON.stringify(packet));
+        if(!wire)return false;
+        receive.get(role==='host'?'guest':'host')!(wire);
+        return true;
+      }
+    } as unknown as PeerLink;
+  }
+  const host=new PresenceSession(link('host'),new Scene());
+  const guest=new PresenceSession(link('guest'),new Scene());
+  const bus=new EventBus(),q=new QuestEngine(bus,undefined,true);
+  const broadcast=()=>host.broadcastExplore(.02,[],[],[],[],[],q.serialize(),{seed:42,islandVersion:2});
+  guest.requestExplore({kind:'lighthouse',siteId:'farol_mala'});
+  guest.requestExplore({kind:'station',station:'motor'});
+  const [first]=host.takeExploreRequests();
+  expect(first.command).toEqual({kind:'lighthouse',siteId:'farol_mala'});
+  bus.emit('landmarkReached',{landmarkId:'farol_mala'});
+  host.acknowledgeExplore(first.seq,true,undefined,first.actionId);
+  broadcast();
+  const reply=guest.takeExploreState()!;
+  expect(reply.quests.states.F02.status).toBe('ACTIVE');
+  expect(reply.quests.unlocks).toContain('nado_de_corrente');
+  expect(reply.world).toEqual({seed:42,islandVersion:2});
+  const [second]=host.takeExploreRequests();
+  expect(second.command).toEqual({kind:'station',station:'motor'});
+  host.acknowledgeExplore(second.seq,false,'Tanque quase cheio.',second.actionId);
+  broadcast();guest.takeExploreState();
+  expect(guest.takeExploreNotice()).toBe('Tanque quase cheio.');
+  host.broadcastExplore(4,[],[],[],[],[],q.serialize());
+  guest.takeExploreState();
+  expect(guest.takeExploreNotice()).toBeUndefined();
+  host.close();guest.close();
 });
