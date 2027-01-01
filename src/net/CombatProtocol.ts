@@ -11,6 +11,8 @@ export interface SharkSyncView {
   maxHp: number;
   state: SharkState;
   resolved: boolean;
+  swimmer?:boolean;
+  warningY?:number;
   warningX?: number;
   warningZ?: number;
 }
@@ -215,6 +217,8 @@ export function readCombat(p: any): CombatRequest | CombatState | null {
       maxHp: s.maxHp,
       state: s.state,
       resolved: s.resolved,
+      ...(s.swimmer===true?{swimmer:true}:{}),
+      ...(num(s.warningY,-200,200)?{warningY:s.warningY}:{}),
       ...(s.warningX !== undefined ? { warningX: s.warningX, warningZ: s.warningZ } : {}),
     },
     fauna,

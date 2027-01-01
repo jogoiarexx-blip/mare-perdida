@@ -11,6 +11,7 @@ export interface MapMarker {
 }
 
 export type ExploreAction =
+  | { kind:'fish' }
   | { kind:'station'; station:'purificador'|'radio'|'cama'|'motor' }
   | { kind:'green'; point:'green_spring'|'green_bento'|'green_stock' }
   | { kind:'lighthouse'; siteId:string }
@@ -58,6 +59,9 @@ export function readExplore(p: any): ExploreRequest | ExploreState | null {
     const c = p.command;
     let command: ExploreAction;
     switch (c.kind) {
+      case 'fish':
+        command={kind:'fish'};
+        break;
       case 'station':
         if(!['purificador','radio','cama','motor'].includes(c.station))return null;
         command={kind:'station',station:c.station};

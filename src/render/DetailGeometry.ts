@@ -28,13 +28,24 @@ export function sharkBody(): THREE.BufferGeometry {
   const profile = [[0,-1.52],[.16,-1.42],[.33,-1.05],[.47,-.45],[.47,.15],[.37,.65],[.19,1.2],[.09,1.48],[0,1.57]]
     .map(([r,y])=>new THREE.Vector2(r,y));
   const body = new THREE.LatheGeometry(profile,16).rotateX(Math.PI/2).scale(1,.72,1).translate(0,-.12,0);
-  return combine([body,
+  const g=combine([body,
     fin([[-.42,0],[.27,.83],[.37,0]],.10,-Math.PI/2,0,.12,.02),
     fin([[0,0],[.73,-.22],[.35,.09]],.07,0,.25,-.24,.18),
     fin([[0,0],[-.73,-.22],[-.35,.09]],.07,0,-.25,-.24,.18)]);
+  const p=g.getAttribute('position'),data=new Float32Array(p.count*3);
+  const steel=new THREE.Color(0x557488),back=new THREE.Color(0x203644),belly=new THREE.Color(0xd3e3df);
+  for(let i=0;i<p.count;i++){
+    const y=p.getY(i),z=p.getZ(i);
+    const c=steel.clone().lerp(back,Math.min(1,Math.max(0,y+.22)*2.1));
+    c.lerp(belly,THREE.MathUtils.clamp((-.19-y+.032*Math.sin(z*8))*9,0,1));
+    c.toArray(data,i*3);
+  }
+  g.setAttribute('color',new THREE.BufferAttribute(data,3));
+  return g;
 }
 export function sharkTail(): THREE.BufferGeometry {
-  return combine([fin([[-.20,0],[.32,.72],[.40,.12],[.33,-.48]],.08,-Math.PI/2,0,0,0)]);
+  return combine([fin([[-.2,0],[.45,.73],[.24,.09]],.075,-Math.PI/2,0,0,0),
+    fin([[-.18,.035],[.2,.092],[.42,-.48]],.07,-Math.PI/2,0,0,0)]);
 }
 export function sharkBelly(): THREE.BufferGeometry {
   return oval(.35,.12,1.15,0,-.36,-.1,16);
@@ -139,6 +150,6 @@ export function survivorGlove():THREE.BufferGeometry {
 export function sharkGills():THREE.BufferGeometry {
   const pieces:THREE.BufferGeometry[]=[];
   for(const side of [-1,1])for(let i=0;i<4;i++)
-    pieces.push(box(.018,.16,.026,side*(.40-i*.008),-.12,-.48-i*.075).rotateY(0));
+    pieces.push(box(.019,.175,.029,side*(.461-i*.018),-.118,-.48-i*.078));
   return combine(pieces);
 }

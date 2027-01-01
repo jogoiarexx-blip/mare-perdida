@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import {combine} from '../render/DetailGeometry';
+import {hunter,pose} from '../render/Wildlife';
+import type {WildlifeTarget} from './IslandFauna';
 import {seabedHeight} from '../world/DiveLayout';
 import type { PredatorSyncView } from '../net/CombatProtocol';
 import { shortestAngle } from '../net/PresenceProtocol';
@@ -11,59 +12,82 @@ export const PREDATORS={
  moreia:{name:'Moreia',hp:45,damage:9,speed:2.1,reach:1.3,color:0x7c9b49},
  agua_viva:{name:'Água-viva',hp:25,damage:6,speed:.8,reach:1.15,color:0xab91ca}
 } as const;
-export function predatorGeometry(kind:PredatorKind,low=false){
- const seg=low?5:9,parts:THREE.BufferGeometry[]=[];
- const oval=(sx:number,sy:number,sz:number,x=0,y=0,z=0)=>new THREE.SphereGeometry(1,seg,low?3:5).scale(sx,sy,sz).translate(x,y,z);
- if(kind==='tubarao'||kind==='tubarao_martelo'||kind==='tubarao_abissal'){
-  const scale = kind === 'tubarao_abissal' ? 1.22 : kind === 'tubarao_martelo' ? 1.1 : 1;
-  parts.push(oval(.30*scale,.27*scale,.85*scale),new THREE.ConeGeometry(.24*scale,.6*scale,4).rotateX(-Math.PI/2).translate(0,0,-.85*scale),new THREE.ConeGeometry(.15*scale,.42*scale,3).translate(0,.32*scale,-.1));
-  if(kind==='tubarao_martelo') parts.push(new THREE.BoxGeometry(.75,.14,.18).translate(0,.04,.72));
-  for(const s of [-1,1])parts.push(new THREE.ConeGeometry(.12*scale,.52*scale,3).rotateZ(s*Math.PI/2).translate(s*.35*scale,-.08,.05));
- }else if(kind==='moreia'){
-  for(let i=0;i<6;i++)parts.push(oval(.17-i*.014,.18-i*.015,.28,Math.sin(i*.7)*.12,0,.4-i*.24));
- }else{
-  parts.push(oval(.38,.23,.38,0,.15,0));for(let i=0;i<(low?4:8);i++){const a=i*Math.PI/4;parts.push(new THREE.CylinderGeometry(.025,.012,.65,3).translate(Math.cos(a)*.23,-.27,Math.sin(a)*.23));}
- }
- return combine(parts);
+export const predatorGeometry=(kind:PredatorKind,low=false)=>hunter(kind,low);
+function swim(a:Actor,t:number){
+ const rate=a.kind==='agua_viva'?3.6:a.kind==='moreia'?5.5:a.state==='chase'?8:4.3;
+ pose(a.mesh,Math.sin(t*rate+a.phase)*(a.state==='warn'?.48:1));
 }
 interface Actor{kind:PredatorKind;mesh:THREE.Mesh;hp:number;home:THREE.Vector3;phase:number;timer:number;state:'patrol'|'chase'|'warn'|'recover'|'dead';}
 export class DivePredators{
- readonly group=new THREE.Group();private actors:Actor[]=[];private zone='';private cooldown=0;private elapsed=0;
+ readonly group=new THREE.Group();private actors:Actor[]=[];private readonly center=new THREE.Vector3();private active=false;private cooldown=0;private elapsed=0;
  private readonly geo=new Map<PredatorKind,THREE.BufferGeometry[]>();private readonly mats=new Map<PredatorKind,THREE.MeshStandardMaterial>();
- private readonly alert=new THREE.MeshStandardMaterial({color:0xffa74c,emissive:0x762900});
- constructor(){for(const k of Object.keys(PREDATORS) as PredatorKind[]){this.geo.set(k,[predatorGeometry(k),predatorGeometry(k,true)]);this.mats.set(k,new THREE.MeshStandardMaterial({color:PREDATORS[k].color,roughness:.8}));}}
- reset(){this.group.clear();this.actors=[];this.zone='';this.cooldown=0;this.elapsed=0;}
+ private readonly alert=new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xa63d04});
+ constructor(){for(const k of Object.keys(PREDATORS) as PredatorKind[]){this.geo.set(k,[predatorGeometry(k),predatorGeometry(k,true)]);this.mats.set(k,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.64,emissive:k==='tubarao_abissal'?0x07212c:k==='agua_viva'?0x411c44:0}));}}
+ reset(){this.group.clear();this.actors=[];this.active=false;this.cooldown=0;this.elapsed=0;}
  get activeCount(){return this.actors.filter(a=>a.mesh.visible).length;}
- update(dt:number,p:THREE.Vector3,wet:boolean,seed:number,low:boolean,onDamage:(n:number,name:string)=>void,ground:(x:number,z:number)=>number|null=()=>null){
+ update(dt:number,p:THREE.Vector3,wet:boolean,seed:number,low:boolean,onDamage:(n:number,name:string)=>void,ground:(x:number,z:number)=>number|null=()=>null,partner?:WildlifeTarget){
   this.cooldown=Math.max(0,this.cooldown-dt);
-  if(!wet){this.reset();return;}
-  const zone=Math.floor(p.x/64)+':'+Math.floor(p.z/64);
-  if(zone!==this.zone){this.reset();this.zone=zone;
+  if(!wet){if(this.active)this.reset();return;}
+  // Não recriar inimigos ao cruzar e voltar sobre uma linha de setor.
+  if(!this.active||Math.hypot(p.x-this.center.x,p.z-this.center.z)>29){
+   this.reset();this.active=true;this.center.copy(p);
    const depth=seabedHeight(p.x,p.z,seed);
    const sharkSpecies:PredatorKind=depth<-11?'tubarao_abissal':depth<-8.5?'tubarao_martelo':'tubarao';
    for(const [i,k] of ([sharkSpecies,'moreia','agua_viva'] as const).entries()){
     const a=(seed%360)*Math.PI/180+i*2.1,r=7+i*2,x=p.x+Math.cos(a)*r,z=p.z+Math.sin(a)*r;
     if((ground(x,z)??-20)>-1.5)continue;
-    const y=Math.min(-1.5,Math.max(seabedHeight(x,z,seed)+1,p.y)),home=new THREE.Vector3(x,y,z),mesh=new THREE.Mesh(this.geo.get(k)![0],this.mats.get(k)!);mesh.position.copy(home);this.group.add(mesh);
+    const bed=seabedHeight(x,z,seed);
+    const y=k==='moreia'?bed+.65:Math.min(-1.5,Math.max(bed+1,p.y)),home=new THREE.Vector3(x,y,z),mesh=new THREE.Mesh(this.geo.get(k)![0],this.mats.get(k)!);mesh.position.copy(home);this.group.add(mesh);
     this.actors.push({kind:k,mesh,hp:PREDATORS[k].hp,home,phase:i,timer:0,state:'patrol'});
    }
   }
   this.elapsed+=dt;
   for(const a of this.actors){
-   const m=a.mesh,d=PREDATORS[a.kind],dist=m.position.distanceTo(p);
+   const m=a.mesh,d=PREDATORS[a.kind];
+   const guest=partner&&m.position.distanceToSquared(partner.position)<m.position.distanceToSquared(p);
+   const target=guest&&partner?partner.position:p,dist=m.position.distanceTo(target);
    if(a.state==='dead'){a.timer-=dt;if(a.timer<=0)m.visible=false;continue;}
    m.visible=dist<34;if(!m.visible)continue;
    m.geometry=this.geo.get(a.kind)![low||dist>13?1:0];
-   if(a.state==='warn'){a.timer-=dt;if(a.timer<=0){if(dist<d.reach+.4)onDamage(d.damage,d.name);a.state='recover';a.timer=1.8;m.material=this.mats.get(a.kind)!;}continue;}
-   if(a.state==='recover'){a.timer-=dt;if(a.timer<=0)a.state='patrol';continue;}
+   swim(a,this.elapsed);
+   if(a.state==='warn'){
+    a.timer-=dt;
+    if(a.timer<=0){
+     if(dist<d.reach+.4)(guest&&partner?partner.damage:onDamage)(d.damage,d.name);
+     a.state='recover';a.timer=1.8;m.material=this.mats.get(a.kind)!;
+    }
+    continue;
+   }
+   if(a.state==='recover'){
+    a.timer-=dt;
+    if(a.timer<=0)a.state='patrol';
+    else if(a.timer>1&&a.kind.startsWith('tubarao')){
+     // Após o bote, o tubarão contorna o mergulhador antes de tentar de novo.
+     m.rotation.y+=dt*2.6;
+     const x=m.position.x+Math.sin(m.rotation.y)*d.speed*dt;
+     const z=m.position.z+Math.cos(m.rotation.y)*d.speed*dt;
+     if(Math.max(ground(x,z)??-30,seabedHeight(x,z,seed))<m.position.y-.48)m.position.set(x,m.position.y,z);
+    }
+    continue;
+   }
    if(dist<d.reach){a.state='warn';a.timer=.85;m.material=this.alert;continue;}
-   const chase=dist<11&&m.position.distanceTo(a.home)<17&&a.kind!=='agua_viva';
+   const eel=a.kind==='moreia',jelly=a.kind==='agua_viva';
+   const chase=!jelly&&dist<(eel?4.8:11)&&m.position.distanceTo(a.home)<(eel?5:17);
    a.state=chase?'chase':'patrol';
-   const angle=this.elapsed*.35+a.phase,tx=chase?p.x:a.home.x+Math.cos(angle)*2,tz=chase?p.z:a.home.z+Math.sin(angle)*2,ty=chase?p.y:a.home.y+Math.sin(angle)*.4;
+   const angle=this.elapsed*.35+a.phase,r=eel?.84:2;
+   const flank=chase&&!eel&&dist>4?Math.min(2.8,(dist-4)*.65):0;
+   const tx=chase?target.x+(target.z-m.position.z)*flank/dist:a.home.x+Math.cos(angle)*r;
+   const tz=chase?target.z-(target.x-m.position.x)*flank/dist:a.home.z+Math.sin(angle)*r;
+   const ty=chase?target.y:jelly?a.home.y+Math.sin(this.elapsed*1.35)*.77:a.home.y+Math.sin(angle)*.4;
    const dx=tx-m.position.x,dy=ty-m.position.y,dz=tz-m.position.z,mag=Math.hypot(dx,dy,dz);
    if(mag<.05)continue;
    const step=Math.min(mag,d.speed*dt*(chase?1:.35)),x=m.position.x+dx/mag*step,z=m.position.z+dz/mag*step,bed=Math.max(seabedHeight(x,z,seed),ground(x,z)??-20)+.4;
-   if(bed<-1){m.position.set(x,Math.max(bed,Math.min(-.9,m.position.y+dy/mag*step)),z);m.rotation.y=Math.atan2(dx,dz);}
+   if(bed<-1){
+    m.position.set(x,Math.max(bed,Math.min(-.9,m.position.y+dy/mag*step)),z);
+    m.rotation.y+=shortestAngle(m.rotation.y,Math.atan2(dx,dz))*Math.min(1,dt*9);
+    m.rotation.x=jelly?0:-.5*dy/mag;
+    m.rotation.order='YXZ';
+   }
   }
  }
  private nearest(p:THREE.Vector3,r:number){let best:Actor|undefined,d=r*r;for(const a of this.actors){const dist=a.mesh.position.distanceToSquared(p);if(a.state!=='dead'&&dist<d){d=dist;best=a;}}return best;}
@@ -77,6 +101,7 @@ export class DivePredators{
   }));
  }
  applyNetworkSnapshot(list:readonly PredatorSyncView[],dt:number,low:boolean):void{
+  this.elapsed+=dt;
   while(this.actors.length>list.length){const rem=this.actors.pop()!;this.group.remove(rem.mesh);}
   const blend=1-Math.exp(-Math.min(.1,dt)*14);
   for(let i=0;i<list.length;i++){
@@ -89,7 +114,11 @@ export class DivePredators{
     this.actors[i]=a;
    }
    a.hp=v.hp;a.state=v.state;
-   a.mesh.visible=v.state!=='dead';
+   a.mesh.visible=true;
+   a.mesh.geometry=this.geo.get(v.kind)![low?1:0];
+   a.mesh.rotation.z=v.state==='dead'?Math.PI/2:0;
+   if(v.state!=='dead')swim(a,this.elapsed);
+   if(Math.hypot(a.mesh.position.x-v.x,a.mesh.position.z-v.z)>12)a.mesh.position.set(v.x,v.y,v.z);
    a.mesh.position.x+=(v.x-a.mesh.position.x)*blend;
    a.mesh.position.y+=(v.y-a.mesh.position.y)*blend;
    a.mesh.position.z+=(v.z-a.mesh.position.z)*blend;

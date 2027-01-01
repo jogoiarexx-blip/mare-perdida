@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {SeededRng} from '../core/SeededRng';
 import {resourcesForIsland} from '../world/IslandResources';
 import {islandBiome,islandHeight,type IslandSpec} from '../world/ChunkLayout';
-import {combine} from '../render/DetailGeometry';
+import {pose,shoreAnimal} from '../render/Wildlife';
 import type { FaunaSyncView } from '../net/CombatProtocol';
 import { shortestAngle } from '../net/PresenceProtocol';
 
@@ -47,26 +47,13 @@ export function validAnimalDelta(v:unknown):v is AnimalDelta{
   const a=v as Partial<AnimalDelta>;
   return typeof a.id==='string'&&/^island:-?\d{1,9}:-?\d{1,9}:animal:[0-5]$/.test(a.id)&&typeof a.x==='number'&&Number.isFinite(a.x)&&typeof a.z==='number'&&Number.isFinite(a.z)&&typeof a.claimed==='boolean';
 }
-export function animalGeometry(kind:AnimalKind):THREE.BufferGeometry{
-  const parts:THREE.BufferGeometry[]=[];
-  const oval=(x:number,y:number,z:number,sx:number,sy:number,sz:number)=>new THREE.SphereGeometry(1,8,5).scale(sx,sy,sz).translate(x,y,z);
-  if(kind==='tartaruga'){
-    parts.push(oval(0,.24,0,.42,.23,.54),oval(0,.25,.55,.15,.13,.18));
-    for(const x of [-.36,.36])for(const z of [-.29,.28])parts.push(oval(x,.1,z,.19,.08,.14));
-  }else if(kind==='caranguejo'){
-    parts.push(oval(0,.19,0,.34,.19,.29));
-    for(const side of [-1,1]){
-      for(let i=0;i<3;i++)parts.push(new THREE.BoxGeometry(.32,.06,.075).rotateY(side*(i-1)*.28).translate(side*.38,.10,(i-1)*.16));
-      parts.push(oval(side*.35,.19,.3,.17,.12,.19),oval(side*.13,.37,.14,.05,.065,.05));
-    }
-  }else{
-    parts.push(oval(0,.55,0,.34,.39,.65),oval(0,.51,.59,.27,.26,.30),oval(0,.41,.84,.19,.14,.14));
-    for(const x of [-.23,.23])for(const z of [-.37,.35])parts.push(new THREE.BoxGeometry(.13,.42,.15).translate(x,.21,z));
-    for(const x of [-.18,.18])parts.push(new THREE.ConeGeometry(.09,.24,4).translate(x,.8,.52));
-  }
-  return combine(parts);
+export const animalGeometry=shoreAnimal;
+
+export interface WildlifeTarget {
+  position:THREE.Vector3;
+  damage:(amount:number,name:string)=>void;
 }
-interface Actor {def:AnimalDef;mesh:THREE.Mesh;hp:number;state:AnimalState;timer:number;angle:number;bag:THREE.Mesh;}
+interface Actor {def:AnimalDef;mesh:THREE.Mesh;hp:number;state:AnimalState;timer:number;angle:number;stride:number;bag:THREE.Mesh;}
 /** Só uma ilha ativa; a simulação distante é suspensa. Mortes e loot são deltas persistentes. */
 export class IslandFauna {
   readonly group=new THREE.Group();
@@ -79,8 +66,8 @@ export class IslandFauna {
   private readonly boarGeo=animalGeometry('javali');
   private readonly bagGeo=new THREE.BoxGeometry(.35,.24,.35);
   private readonly bagMat=new THREE.MeshStandardMaterial({color:0xd7b06f,roughness:1});
-  private readonly normal={tartaruga:new THREE.MeshStandardMaterial({color:0x668b49,roughness:.88}),caranguejo:new THREE.MeshStandardMaterial({color:0xbb513b,roughness:.84}),javali:new THREE.MeshStandardMaterial({color:0x73503a,roughness:1})};
-  private readonly alertMat=new THREE.MeshStandardMaterial({color:0xe5a03c,emissive:0x6b2905,roughness:.8});
+  private readonly normal={tartaruga:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.88}),caranguejo:new THREE.MeshStandardMaterial({vertexColors:true,roughness:.84}),javali:new THREE.MeshStandardMaterial({vertexColors:true,roughness:1})};
+  private readonly alertMat=new THREE.MeshStandardMaterial({vertexColors:true,emissive:0xac460b,roughness:.8});
   private attackCooldown=0;
   get activeCount(){return this.actors.filter(a=>a.state!=='morto').length;}
   reset(deltas:readonly AnimalDelta[]=[]){this.clear();this.dead.clear();for(const d of deltas)if(validAnimalDelta(d))this.dead.set(d.id,{...d});this.attackCooldown=0;}
@@ -96,10 +83,10 @@ export class IslandFauna {
       mesh.position.set(def.x,def.y,def.z);mesh.visible=!d;
       if(d){const height=islandHeight(spec,d.x,d.z);bag.position.set(height===null?def.x:d.x,(height??def.y)+.12,height===null?def.z:d.z);}
       this.group.add(mesh,bag);
-      this.actors.push({def,mesh,bag,hp:d?0:ANIMALS[def.kind].hp,state:d?'morto':'patrulha',timer:0,angle:0});
+      this.actors.push({def,mesh,bag,hp:d?0:ANIMALS[def.kind].hp,state:d?'morto':'patrulha',timer:0,angle:0,stride:0});
     }
   }
-  update(dt:number,spec:IslandSpec|null,player:THREE.Vector3,playerOnLand:boolean,damage:(amount:number,name:string)=>void,blocked:(x:number,z:number,y:number,fromX:number,fromZ:number)=>boolean=()=>false){
+  update(dt:number,spec:IslandSpec|null,player:THREE.Vector3,playerOnLand:boolean,damage:(amount:number,name:string)=>void,blocked:(x:number,z:number,y:number,fromX:number,fromZ:number)=>boolean=()=>false,partner?:WildlifeTarget){
     this.attackCooldown=Math.max(0,this.attackCooldown-dt);
     if(!spec||Math.hypot(player.x-spec.x,player.z-spec.z)>spec.radius+24){if(this.island)this.clear();return;}
     if(this.island?.id!==spec.id)this.activate(spec);
@@ -108,26 +95,36 @@ export class IslandFauna {
         if(a.timer>0){a.timer=Math.max(0,a.timer-dt);if(a.timer===0){a.mesh.visible=false;a.bag.visible=!this.dead.get(a.def.id)?.claimed;}}
         continue;
       }
-      const p=a.mesh.position,d=ANIMALS[a.def.kind],dist=Math.hypot(player.x-p.x,player.z-p.z);
+      const p=a.mesh.position,d=ANIMALS[a.def.kind];
+      const guest=partner&&(!playerOnLand||partner.position.distanceToSquared(p)<player.distanceToSquared(p));
+      const target=guest&&partner?partner.position:player;
+      const dist=Math.hypot(target.x-p.x,target.z-p.z);
+      const onLand=playerOnLand||!!guest;
       const homeDist=Math.hypot(p.x-a.def.x,p.z-a.def.z);
       if(a.state==='prepara'){
-        a.timer-=dt;a.mesh.rotation.x=-.28*Math.sin(Math.PI*a.timer/.75);
+        a.timer-=dt;
+        const windup=Math.sin(Math.PI*Math.max(0,a.timer)/.75);
+        a.mesh.rotation.x=(a.def.kind==='javali'?.24:-.26)*windup;
+        pose(a.mesh,windup);
         if(a.timer<=0){
           a.mesh.rotation.x=0;
-          if(playerOnLand&&dist<=d.reach+.2&&Math.abs(player.y-p.y)<1.5)damage(d.damage,d.name);
+          if(onLand&&dist<=d.reach+.2&&Math.abs(target.y-p.y)<1.5&&!blocked(target.x,target.z,target.y,p.x,p.z)){
+            (guest&&partner?partner.damage:damage)(d.damage,d.name);
+          }
           a.state='recupera';a.timer=1.4;a.mesh.material=this.normal[a.def.kind];
         }
         continue;
       }
-      if(a.state==='recupera'){a.timer-=dt;if(a.timer<=0)a.state='patrulha';continue;}
+      if(a.state==='recupera'){a.mesh.rotation.x=0;pose(a.mesh,0);a.timer-=dt;if(a.timer<=0)a.state='patrulha';continue;}
       if(dist>24&&homeDist<1)continue;
-      const chase=playerOnLand&&dist<d.alert&&homeDist<12&&Math.abs(player.y-p.y)<3;
-      if(chase&&d.damage>0&&dist<d.reach){a.state='prepara';a.timer=.75;a.mesh.material=this.alertMat;continue;}
+      const chase=onLand&&dist<d.alert&&homeDist<12&&Math.abs(target.y-p.y)<3;
+      if(chase&&d.damage>0&&dist<d.reach){if(dist>.05)a.mesh.rotation.y=Math.atan2(target.x-p.x,target.z-p.z);
+        a.state='prepara';a.timer=.75;a.mesh.material=this.alertMat;continue;}
       let tx:number,tz:number,speed:number;
       if(chase&&d.damage===0){
-        a.state='foge';tx=p.x+(p.x-player.x);tz=p.z+(p.z-player.z);speed=d.speed;
+        a.state='foge';tx=p.x+(p.x-target.x);tz=p.z+(p.z-target.z);speed=d.speed;
         if(dist<.01){tx=a.def.x+1;tz=a.def.z;}
-      }else if(chase){a.state='persegue';tx=player.x;tz=player.z;speed=d.speed;}
+      }else if(chase){a.state='persegue';tx=target.x;tz=target.z;speed=d.speed;}
       else if(homeDist>5){a.state='retorna';tx=a.def.x;tz=a.def.z;speed=d.speed*.7;}
       else{a.state='patrulha';a.angle+=dt*.45;tx=a.def.x+Math.cos(a.angle)*2;tz=a.def.z+Math.sin(a.angle)*2;speed=d.speed*.42;}
       const dx=tx-p.x,dz=tz-p.z,mag=Math.hypot(dx,dz);
@@ -140,26 +137,33 @@ export class IslandFauna {
         const x=k? p.x+Math.sin(heading)*step:nx,z=k?p.z+Math.cos(heading)*step:nz;
         const y=islandHeight(spec,x,z);
         if(y===null||y<=.45||blocked(x,z,y,p.x,p.z))continue;
-        p.set(x,y,z);a.mesh.rotation.y=heading;
-        a.mesh.rotation.z=.07*Math.sin((x+z)*6);
+        if(this.actors.some(b=>b!==a&&b.state!=='morto'&&
+          (x-b.mesh.position.x)**2+(z-b.mesh.position.z)**2<.85**2&&
+          (x-b.mesh.position.x)**2+(z-b.mesh.position.z)**2<(p.x-b.mesh.position.x)**2+(p.z-b.mesh.position.z)**2))continue;
+        p.set(x,y,z);
+        const face=heading+(a.def.kind==='caranguejo'&&!chase?Math.PI/2:0);
+        a.mesh.rotation.y+=shortestAngle(a.mesh.rotation.y,face)*Math.min(1,dt*10);
+        a.stride+=step*(a.def.kind==='javali'?5:9);
+        pose(a.mesh,Math.sin(a.stride));
+        a.mesh.rotation.z=.047*Math.sin(a.stride);
         break;
       }
     }
   }
-  nearestThreat(p:THREE.Vector3,range=3):Actor|null{
+  nearestThreat(p:THREE.Vector3,range=3,hostileOnly=false):Actor|null{
     let best:Actor|null=null,dist=range*range;
-    for(const a of this.actors){if(a.state==='morto'||Math.abs(a.mesh.position.y-p.y)>2)continue;
+    for(const a of this.actors){if(a.state==='morto'||(hostileOnly&&ANIMALS[a.def.kind].damage===0)||Math.abs(a.mesh.position.y-p.y)>2)continue;
       const d=(a.mesh.position.x-p.x)**2+(a.mesh.position.z-p.z)**2;if(d<dist){dist=d;best=a;}}
     return best;
   }
   warning(p:THREE.Vector3):string|null{
-    const a=this.nearestThreat(p,5);
+    const a=this.nearestThreat(p,5,true);
     if(!a)return null;
-    if(a.def.kind==='tartaruga')return null;
+
     return ANIMALS[a.def.kind].name+' · '+a.hp+' HP'+(a.state==='prepara'?' — ataque iminente!':'');
   }
   strike(p:THREE.Vector3):{name:string;hp:number;killed:boolean;hit:boolean}|null{
-    const a=this.nearestThreat(p,3.2);if(!a)return null;
+    const a=this.nearestThreat(p,3.2,true)??this.nearestThreat(p,3.2);if(!a)return null;
     const name=ANIMALS[a.def.kind].name;
     if(this.attackCooldown>0)return {name,hp:a.hp,killed:false,hit:false};
     this.attackCooldown=.55;a.hp=Math.max(0,a.hp-25);
@@ -181,7 +185,7 @@ export class IslandFauna {
   }
   getNetworkSnapshot(): FaunaSyncView[] {
     const r = (n: number) => Math.round(n * 100) / 100;
-    return this.actors.map((a) => ({
+    return this.actors.filter(a=>!this.dead.get(a.def.id)?.claimed).map((a) => ({
       id: a.def.id,
       kind: a.def.kind,
       x: r(a.mesh.position.x),
@@ -210,16 +214,20 @@ export class IslandFauna {
         mesh.position.set(v.x, v.y, v.z);
         bag.position.set(v.x, v.y + 0.12, v.z);
         this.group.add(mesh, bag);
-        a = { def: { id: v.id, kind: v.kind, x: v.x, y: v.y, z: v.z }, mesh, bag, hp: v.hp, state: v.state, timer: 0, angle: 0 };
+        a = { def: { id: v.id, kind: v.kind, x: v.x, y: v.y, z: v.z }, mesh, bag, hp: v.hp, state: v.state, timer: 0, angle: 0,stride:0 };
         this.actors.push(a);
       }
       a.hp = v.hp;
       a.state = v.state;
+      const travel=Math.hypot(v.x-a.mesh.position.x,v.z-a.mesh.position.z)*blend;
+      a.stride+=travel*(v.kind==='javali'?5:9);
+      pose(a.mesh,v.state==='prepara'?1:Math.sin(a.stride));
+      a.mesh.rotation.x=v.state==='prepara'?(v.kind==='javali'?.22:-.25):0;
       a.mesh.position.x += (v.x - a.mesh.position.x) * blend;
       a.mesh.position.y += (v.y - a.mesh.position.y) * blend;
       a.mesh.position.z += (v.z - a.mesh.position.z) * blend;
       a.mesh.rotation.y += shortestAngle(a.mesh.rotation.y, v.yaw) * blend;
-      a.mesh.rotation.z = v.state === 'morto' ? Math.PI / 2 : 0;
+      a.mesh.rotation.z = v.state === 'morto' ? Math.PI / 2 : .047*Math.sin(a.stride);
       a.mesh.material = v.state === 'prepara' ? this.alertMat : this.normal[v.kind];
       a.mesh.visible = v.state !== 'morto' || !v.bagVisible;
       a.bag.visible = v.bagVisible;

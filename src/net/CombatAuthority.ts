@@ -103,6 +103,7 @@ export function executeCombatAction(
   }
 
   if (cmd.kind === 'bait') {
+    if(world.shark.state==='REPELLED')return {ok:false,reason:'O tubarão já recuou.'};
     if (!actor.inventory.consumeItems([{ itemId: 'isca', count: 1 }])) {
       return { ok: false, reason: 'Sem isca na mochila.' };
     }

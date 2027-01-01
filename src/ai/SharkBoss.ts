@@ -1,3 +1,4 @@
+import {sharkJaw} from '../render/Wildlife';
 import * as THREE from 'three';
 import { sharkBody, sharkBelly, sharkTail, sharkEyes, sharkGills } from '../render/DetailGeometry';
 import type { EventBus } from '../core/EventBus';
@@ -14,6 +15,7 @@ export interface SerializedSharkBoss {
   maxHp: number;
   state: SharkState;
   resolved: boolean;
+  retreatSeconds?:number;
 }
 
 /**
@@ -29,6 +31,10 @@ export class SharkBoss {
   maxHp = 100;
   resolved = false;
 
+  private readonly jaw=new THREE.Mesh(sharkJaw(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.66}));
+  private readonly ambush=new THREE.Vector3();
+  private swimmer=false;
+  private recovery=0;
   private readonly tailMesh: THREE.Mesh;
   private orbitAngle = 0;
   private attackCooldown = 28;
@@ -42,13 +48,14 @@ export class SharkBoss {
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0x3b4d5e, roughness: 0.55 });
     const bellyMat = new THREE.MeshStandardMaterial({ color: 0xd9e4ec, roughness: 0.65 });
 
-    const body = new THREE.Mesh(sharkBody(), bodyMat);
+    const body = new THREE.Mesh(sharkBody(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.54}));
     const belly = new THREE.Mesh(sharkBelly(), bellyMat);
     const eyes = new THREE.Mesh(sharkEyes(), new THREE.MeshStandardMaterial({color:0x101923, roughness:.32}));
     this.tailMesh = new THREE.Mesh(sharkTail(), bodyMat);
     this.tailMesh.position.set(0,-.12,1.45);
     const gills=new THREE.Mesh(sharkGills(),new THREE.MeshStandardMaterial({color:0x253641,roughness:.82}));
-    this.mesh.add(body, belly, eyes, this.tailMesh,gills);
+    this.jaw.position.set(0,-.3,-.666);
+    this.mesh.add(body, belly, eyes, this.tailMesh,gills,this.jaw);
     this.mesh.position.copy(this.position);
     scene.add(this.mesh);
 
@@ -70,11 +77,15 @@ export class SharkBoss {
     return this.position;
   }
 
+  get targetingSwimmer(){return this.swimmer;}
+
   isPhase2(): boolean {
     return this.hp <= this.maxHp * 0.5;
   }
 
   throwBait(worldPos: THREE.Vector3): void {
+    if(this.state==='REPELLED')return;
+    this.swimmer=false;this.recovery=0;
     this.baitPos = worldPos.clone();
     this.state = 'DISTRACTED';
     this.stateTimer = 12;
@@ -88,6 +99,7 @@ export class SharkBoss {
     this.hp = Math.max(0, this.hp - amount);
 
     if (this.state === 'TELEGRAPH' || this.state === 'BITING') {
+      this.swimmer=false;this.recovery=2.8;
       // Interrompe ataque ao receber golpe de lança
       this.state = 'PATROL';
       this.attackCooldown = this.isPhase2() ? 14 : 22;
@@ -120,19 +132,54 @@ export class SharkBoss {
     timeSec: number,
     stormFactor: number,
     onPlayerHit: (dmg: number) => void,
-    onWarningSignal: () => void
+    onWarningSignal: () => void,
+    ground?:(x:number,z:number)=>number|null
   ): void {
+    this.ground=ground;
+    this.animate(timeSec);
+    this.recovery=Math.max(0,this.recovery-dt);
+    const waveY=getWaveHeight(this.position.x,this.position.z,timeSec,stormFactor);
+    if(this.swimmer&&this.state==='TELEGRAPH'){
+      // O alvo fica fixo na água durante o aviso. Um desvio lateral evita a mordida.
+      this.stateTimer-=dt;
+      this.warningRing.position.set(this.ambush.x,getWaveHeight(this.ambush.x,this.ambush.z,timeSec,stormFactor)+.09,this.ambush.z);
+      this.warningRing.scale.setScalar(1.65+.22*Math.sin(timeSec*15));
+      this.steerTowards(this.ambush.x,this.ambush.z,this.stateTimer>.42?1.25:7.6,dt,waveY);
+      if(this.stateTimer<=0){
+        this.state='BITING';this.stateTimer=.38;
+        if(playerInWater&&this.position.distanceTo(playerPos)<1.85&&this.ambush.distanceTo(playerPos)<1.95)onPlayerHit(18);
+        this.warningRing.visible=false;
+      }
+      return;
+    }
+    if(this.swimmer&&this.state==='BITING'){
+      this.stateTimer-=dt;
+      if(this.stateTimer<=0){
+        this.swimmer=false;this.state='PATROL';this.recovery=3.2;
+        this.orbitAngle=Math.atan2(this.position.z-raft.z,this.position.x-raft.x)+1.6;
+      }
+      return;
+    }
+    this.simulate(dt,grid,raft,playerPos,playerInWater,timeSec,waveY,onWarningSignal);
+  }
+
+  private ground?: (x:number,z:number)=>number|null;
+
+  private animate(timeSec:number){
+    this.jaw.rotation.x=this.state==='BITING'?-.1:this.state==='TELEGRAPH'?-.56+.08*Math.sin(timeSec*8):-.035;
     const attacking=this.state==='TELEGRAPH'||this.state==='BITING';
     this.tailMesh.rotation.y=Math.sin(timeSec*(attacking?9:this.isPhase2()?8:5))*(attacking?.48:.34);
     this.mesh.rotation.z=Math.sin(timeSec*(attacking?6:3))*(attacking?.075:.035);
-    const waveY = getWaveHeight(this.position.x, this.position.z, timeSec, stormFactor);
+  }
+
+  private simulate(dt:number,grid:RaftGrid,raft:RaftRenderer,playerPos:THREE.Vector3,playerInWater:boolean,
+    timeSec:number,waveY:number,onWarningSignal:()=>void){
 
     if (this.state === 'REPELLED') {
       this.stateTimer -= dt;
       const awayX = raft.x + Math.cos(this.orbitAngle) * 42;
       const awayZ = raft.z + Math.sin(this.orbitAngle) * 42;
-      this.position.lerp(new THREE.Vector3(awayX, waveY - 1.2, awayZ), Math.min(1, dt * 1.5));
-      this.mesh.position.copy(this.position);
+      this.steerTowards(awayX,awayZ,6.4,dt,waveY-1.2);
       if (this.stateTimer <= 0) {
         this.hp = this.maxHp;
         this.state = 'PATROL';
@@ -152,14 +199,17 @@ export class SharkBoss {
       return;
     }
 
-    // Se jogador estiver nadando longe da jangada, o tubarão pressiona o jogador
-    if (playerInWater && this.state === 'PATROL' && this.position.distanceTo(playerPos) < 16) {
-      this.steerTowards(playerPos.x, playerPos.z, 4.9, dt, waveY);
-      if (this.position.distanceTo(playerPos) < 1.65) {
-        onPlayerHit(18);
-        this.orbitAngle += Math.PI * 0.6;
-        this.position.x += Math.cos(this.orbitAngle) * 5;
-        this.position.z += Math.sin(this.orbitAngle) * 5;
+    if(playerInWater&&this.state==='PATROL'&&this.recovery<=0&&
+        playerPos.y>waveY-2.6&&this.position.distanceTo(playerPos)<16){
+      this.steerTowards(playerPos.x,playerPos.z,this.isPhase2()?5.55:4.9,dt,waveY);
+      if(this.position.distanceTo(playerPos)<3.35){
+        this.ambush.copy(playerPos);
+        this.state='TELEGRAPH';this.swimmer=true;
+        this.stateTimer=this.isPhase2()?.84:1.1;
+        this.warningRing.visible=true;
+        this.warningRing.position.set(playerPos.x,waveY+.09,playerPos.z);
+        this.warningRing.scale.setScalar(1.65);
+        onWarningSignal();
       }
       return;
     }
@@ -208,6 +258,10 @@ export class SharkBoss {
 
       this.steerTowards(targetWorld.x, targetWorld.z, 6.2, dt, waveY);
       this.stateTimer -= dt;
+      if(this.stateTimer<=0&&Math.hypot(targetWorld.x-this.position.x,targetWorld.z-this.position.z)>2.1){
+        this.state='PATROL';this.attackCooldown=9;this.targetKey=null;this.warningRing.visible=false;
+        return;
+      }
       if (this.stateTimer <= 0) {
         this.state = 'BITING';
         this.stateTimer = 0.8;
@@ -248,11 +302,18 @@ export class SharkBoss {
     const dist = Math.hypot(dx, dz);
     if (dist > 0.05) {
       const step = Math.min(dist, speed * dt);
-      this.position.x += (dx / dist) * step;
-      this.position.z += (dz / dist) * step;
-      this.mesh.rotation.y = Math.atan2(-dx, -dz);
+      const course=Math.atan2(dx,dz);
+      // Contorna a costa pelos dois lados em vez de atravessar a ilha.
+      for(const turn of [0,.85,-.85,1.6,-1.6]){
+        const a=course+turn,x=this.position.x+Math.sin(a)*step,z=this.position.z+Math.cos(a)*step;
+        if((this.ground?.(x,z)??-20)>-.8)continue;
+        this.position.x=x;this.position.z=z;
+        this.mesh.rotation.y+=shortestAngle(this.mesh.rotation.y,a+Math.PI)*Math.min(1,dt*9);
+        break;
+      }
     }
-    this.position.y = waveY;
+    const depth=this.state==='BITING'?.04:this.state==='TELEGRAPH'?.10:.28;
+    this.position.y+=(waveY-depth-this.position.y)*Math.min(1,dt*7);
     this.mesh.position.copy(this.position);
   }
 
@@ -262,18 +323,32 @@ export class SharkBoss {
       maxHp: this.maxHp,
       state: this.state,
       resolved: this.resolved,
+      ...(this.state==='REPELLED'?{retreatSeconds:this.stateTimer}:{}),
     };
   }
 
-  restore(data?: Partial<SerializedSharkBoss>): void {
+  restore(data?: Partial<SerializedSharkBoss>,raft?:{x:number;z:number},ground?:(x:number,z:number)=>number|null): void {
+    if(raft){
+      // Um save pode estar a quilômetros do ponto inicial.
+      for(let i=0;i<12;i++){
+        const a=Math.PI/4+i*Math.PI/6;
+        const x=raft.x+Math.cos(a)*16,z=raft.z+Math.sin(a)*16;
+        if((ground?.(x,z)??-20)>-.8)continue;
+        this.orbitAngle=a;this.position.set(x,-.28,z);this.mesh.position.copy(this.position);
+        this.mesh.rotation.y=-a-Math.PI;
+        break;
+      }
+    }
     this.warningRing.visible = false;
     this.targetKey = null;
     this.baitPos = null;
+    this.swimmer=false;this.recovery=0;
     this.maxHp = typeof data?.maxHp === 'number' && data.maxHp > 0 ? data.maxHp : 100;
     this.hp = typeof data?.hp === 'number' ? Math.max(0, Math.min(this.maxHp, data.hp)) : this.maxHp;
     this.resolved = Boolean(data?.resolved);
     this.state = data?.state === 'REPELLED' ? 'REPELLED' : 'PATROL';
-    this.stateTimer = 0;
+    this.stateTimer=this.state==='REPELLED'?
+      THREE.MathUtils.clamp(Number.isFinite(data?.retreatSeconds)?data!.retreatSeconds!:75,0,75):0;
     this.attackCooldown = 28;
   }
 
@@ -282,6 +357,7 @@ export class SharkBoss {
     const targetMax = Math.round(100 * (1 + 0.55 * Math.max(0, players - 1)));
     const wasFull = this.hp >= this.maxHp;
     this.maxHp = targetMax;
+    this.hp=Math.min(this.hp,targetMax);
     if (wasFull && this.state === 'PATROL') {
       this.hp = targetMax;
     }
@@ -298,8 +374,9 @@ export class SharkBoss {
       maxHp: this.maxHp,
       state: this.state,
       resolved: this.resolved,
+      ...(this.swimmer?{swimmer:true}:{}),
       ...(this.warningRing.visible
-        ? { warningX: round(this.warningRing.position.x), warningZ: round(this.warningRing.position.z) }
+        ? { warningX: round(this.warningRing.position.x), warningY: round(this.warningRing.position.y), warningZ: round(this.warningRing.position.z) }
         : {}),
     };
   }
@@ -316,17 +393,14 @@ export class SharkBoss {
     this.mesh.visible = true;
     this.hp = snap.hp;
     this.maxHp = snap.maxHp;
-    this.state = snap.state;
+    this.state = snap.state;this.swimmer=!!snap.swimmer;
     this.resolved = snap.resolved;
 
-    const attacking = snap.state === 'TELEGRAPH' || snap.state === 'BITING';
-    this.tailMesh.rotation.y = Math.sin(timeSec * (attacking ? 9 : this.isPhase2() ? 8 : 5)) * (attacking ? 0.48 : 0.34);
-    this.mesh.rotation.z = Math.sin(timeSec * (attacking ? 6 : 3)) * (attacking ? 0.075 : 0.035);
-
+    this.animate(timeSec);
     if (snap.warningX !== undefined && snap.warningZ !== undefined) {
       this.warningRing.visible = true;
-      this.warningRing.position.set(snap.warningX, snap.y + 0.14, snap.warningZ);
-      this.warningRing.scale.setScalar(1 + Math.sin(timeSec * 12) * 0.14);
+      this.warningRing.position.set(snap.warningX, snap.warningY??snap.y + 0.14, snap.warningZ);
+      this.warningRing.scale.setScalar(this.swimmer?1.65+.22*Math.sin(timeSec*15):1 + Math.sin(timeSec * 12) * 0.14);
     } else {
       this.warningRing.visible = false;
     }

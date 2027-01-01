@@ -1,36 +1,43 @@
 import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
-import { combine } from '../render/DetailGeometry';
+import { cetacean,pose,seaTurtle,shoalFish } from '../render/Wildlife';
+import {findSchools,type OceanGround} from './Shoals';
+import {seabedHeight} from './DiveLayout';
 import { getWaveHeight } from './Ocean';
 
 export function ambientBudget(low: boolean) {
   return {fish:low?12:30,rain:low?72:180};
 }
-export function fishGeometry() {
-  const tail = new THREE.ConeGeometry(.095,.19,3).rotateZ(Math.PI/2).translate(-.27,0,0);
-  return combine([new THREE.SphereGeometry(1,8,5).scale(.23,.095,.065),tail]);
+export const fishGeometry=shoalFish;
+export const dolphinGeometry=()=>cetacean(false);
+export const turtleGeometry=seaTurtle;
+export const whaleGeometry=()=>cetacean(true);
+
+// A textura dos movimentos é alocada com a capacidade total antes do primeiro descarte de instâncias.
+function swimmers(geometry:THREE.BufferGeometry,count:number){
+  const material=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.53});
+  const mesh=new THREE.InstancedMesh(geometry,material,count);
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mesh.frustumCulled=false;
+  const sample=new THREE.Mesh(geometry,material);
+  mesh.setMorphAt(0,sample);
+  return {mesh,sample};
 }
-export function dolphinGeometry() {
-  const body = new THREE.SphereGeometry(1, 8, 5).scale(0.24, 0.22, 0.82);
-  const fin = new THREE.ConeGeometry(0.11, 0.3, 3).translate(0, 0.24, 0.05);
-  const tail = new THREE.ConeGeometry(0.18, 0.35, 3).rotateX(Math.PI / 2).translate(0, 0, -0.88);
-  return combine([body, fin, tail]);
+function animate(group:ReturnType<typeof swimmers>,index:number,weight:number){
+  pose(group.sample,weight);
+  group.mesh.setMorphAt(index,group.sample);
 }
-export function turtleGeometry() {
-  const shell = new THREE.SphereGeometry(1, 7, 4).scale(0.38, 0.16, 0.44);
-  const head = new THREE.SphereGeometry(0.11, 5, 4).translate(0, 0.03, 0.48);
-  const flipL = new THREE.BoxGeometry(0.32, 0.04, 0.14).rotateY(0.35).translate(0.36, -0.02, 0.16);
-  const flipR = new THREE.BoxGeometry(0.32, 0.04, 0.14).rotateY(-0.35).translate(-0.36, -0.02, 0.16);
-  return combine([shell, head, flipL, flipR]);
+function upload(mesh:THREE.InstancedMesh){
+  mesh.visible=mesh.count>0;
+  if(mesh.visible){
+    mesh.instanceMatrix.needsUpdate=true;
+    if(mesh.morphTexture)mesh.morphTexture.needsUpdate=true;
+  }
 }
-export function whaleGeometry() {
-  const body = new THREE.SphereGeometry(1, 9, 5).scale(0.95, 0.72, 3.1);
-  const fluke = new THREE.BoxGeometry(1.9, 0.14, 0.65).translate(0, 0.05, -3.1);
-  return combine([body, fluke]);
-}
-/** Decoração exclusivamente visual; sem IA, colisões, loot ou alterações no save. */
 export class MarineAmbient {
-  private readonly fish: THREE.InstancedMesh;
+  private readonly fish:ReturnType<typeof swimmers>[];
+  private readonly pod=swimmers(dolphinGeometry(),3);
+  private readonly herd=swimmers(turtleGeometry(),2);
   private readonly dolphins: THREE.InstancedMesh;
   private readonly turtles: THREE.InstancedMesh;
   private readonly whale: THREE.Mesh;
@@ -43,19 +50,10 @@ export class MarineAmbient {
   constructor(private readonly scene: THREE.Scene, low:boolean) {
     const budget = ambientBudget(low);
     this.maxFish=budget.fish; this.maxRain=budget.rain;
-    this.fish=new THREE.InstancedMesh(fishGeometry(),new THREE.MeshStandardMaterial({color:0x8ec7b9,roughness:.55}),this.maxFish);
-    this.fish.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.fish.frustumCulled=false; this.fish.visible=false;
-    scene.add(this.fish);
-    this.dolphins = new THREE.InstancedMesh(dolphinGeometry(), new THREE.MeshStandardMaterial({ color: 0x5c7c91, roughness: 0.45 }), 3);
-    this.dolphins.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.dolphins.frustumCulled = false;
-    scene.add(this.dolphins);
-    this.turtles = new THREE.InstancedMesh(turtleGeometry(), new THREE.MeshStandardMaterial({ color: 0x4f7f56, roughness: 0.8 }), 2);
-    this.turtles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.turtles.frustumCulled = false;
-    scene.add(this.turtles);
-    this.whale = new THREE.Mesh(whaleGeometry(), new THREE.MeshStandardMaterial({ color: 0x2f4354, roughness: 0.6 }));
+    this.fish=[0,1,2].map(kind=>swimmers(fishGeometry(kind),budget.fish));
+    this.dolphins=this.pod.mesh;this.turtles=this.herd.mesh;
+    scene.add(...this.fish.map(f=>f.mesh),this.dolphins,this.turtles);
+    this.whale=new THREE.Mesh(whaleGeometry(),new THREE.MeshStandardMaterial({vertexColors:true,roughness:.54}));
     this.whale.visible = false;
     scene.add(this.whale);
     this.rainPositions=new Float32Array(this.maxRain*6);
@@ -66,30 +64,46 @@ export class MarineAmbient {
     this.rain=new THREE.LineSegments(rainGeo,new THREE.LineBasicMaterial({color:0xa9d0e3,transparent:true,opacity:.32,depthWrite:false}));
     this.rain.frustumCulled=false; this.rain.visible=false; scene.add(this.rain);
   }
-  update(x:number,z:number,y:number,t:number,storm:number,low:boolean,view?:Visibility,particles=true) {
+  update(x:number,z:number,y:number,t:number,storm:number,low:boolean,view?:Visibility,particles=true,
+    seed=1,ground:OceanGround=()=>null,diver?:THREE.Vector3,shark?:THREE.Vector3) {
     const budget=ambientBudget(low);
-    // A água é opaca: cardumes são úteis durante o mergulho, sem desenhar peixes ocultos acima dela.
-    this.fish.position.set(x,0,z);
     this.rain.position.set(x,y,z);
     const wet=y < getWaveHeight(x,z,t,storm)+.08;
-    this.fish.visible=wet;
-    if(this.fish.visible){
-      this.fish.count=0;
-      const count=Math.min(budget.fish,this.maxFish);
-      for(let i=0;i<count;i++){
-        const school=Math.floor(i/6), a=t*.36+school*2.1+i*.32;
-        const r=3.5+school*2+i%3*.38;
-        const fx=x+Math.cos(a)*r, fz=z+Math.sin(a)*r;
-        const fy=getWaveHeight(fx,fz,t,storm)-.65-school*.25-Math.sin(i)*.16;
-        if(view && !view.visible(fx,fy,fz,.53,false,true))continue;
-        this.dummy.position.set(fx-x,fy,fz-z);
-        this.dummy.rotation.set(0,-a-Math.PI/2,0);
-        this.dummy.scale.setScalar(.8+(i%4)*.12);
-        this.dummy.updateMatrix(); this.fish.setMatrixAt(this.fish.count++,this.dummy.matrix);
+    for(const {mesh} of this.fish){mesh.position.set(x,0,z);mesh.count=0;}
+    if(wet){
+      const schools=findSchools(seed,x,z,t,ground);
+      const perSchool=Math.min(budget.fish,this.maxFish)/3;
+      for(const school of schools){
+        const group=this.fish[school.kind],mesh=group.mesh;
+        const a=school.phase,cos=Math.cos(a),sin=Math.sin(a);
+        for(let i=0;i<perSchool;i++){
+          const phase=t*2.2+i*2.37,side=(i%3-1)*.64+.22*Math.sin(phase*.6);
+          const rear=(Math.floor(i/3)-1)*.74+.16*Math.sin(phase);
+          let fx=school.x+cos*side+sin*rear,fz=school.z+sin*side-cos*rear;
+          const fy=school.y+.29*Math.sin(i*4.12+phase*.47);
+          let vx=-sin,vz=cos,panic=0;
+          for(const threat of [diver,shark]){
+            if(!threat)continue;
+            const dx=fx-threat.x,dz=fz-threat.z,d=Math.hypot(dx,dz,fy-threat.y);
+            if(d>3.8)continue;
+            const evade=(1-d/3.8)**2;
+            const push=evade*2.9/Math.max(.15,d);
+            fx+=dx*push;fz+=dz*push;vx+=dx*push;vz+=dz*push;
+            panic=Math.max(panic,evade);
+          }
+          if(view&&!view.visible(fx,fy,fz,.56,false,true))continue;
+          if(fy<Math.max(ground(fx,fz)??-30,seabedHeight(fx,fz,seed))+.38)continue;
+          const beat=Math.sin(t*8.5+i*2.7);
+          this.dummy.position.set(fx-x,fy,fz-z);
+          this.dummy.rotation.set(.07*Math.cos(phase),Math.atan2(vx,vz)+beat*.065,.08*Math.sin(phase),'YXZ');
+          this.dummy.scale.setScalar(.77+(i%4)*.12);
+          this.dummy.updateMatrix();
+          animate(group,mesh.count,beat*(.67+panic*.33));
+          mesh.setMatrixAt(mesh.count++,this.dummy.matrix);
+        }
       }
-      this.fish.visible=this.fish.count>0;
-      if(this.fish.visible)this.fish.instanceMatrix.needsUpdate=true;
     }
+    for(const {mesh} of this.fish)upload(mesh);
     // Fauna decorativa de superfície: golfinhos saltando e tartarugas próximas (sem simular entidades distantes)
     this.dolphins.visible = !low && !wet && storm < 0.7;
     if (this.dolphins.visible) {
@@ -102,15 +116,16 @@ export class MarineAmbient {
         const dz = Math.sin(a) * r;
         const arc = Math.sin(t * 2.1 + i * 1.3);
         const dy=getWaveHeight(x + dx, z + dz, t, storm) + (arc > 0 ? arc * 1.15 : -0.35);
-        if(view && !view.visible(x+dx,dy,z+dz,1.2,true,true))continue;
+        if(view && !view.visible(x+dx,dy,z+dz,1.3,true,true))continue;
+        if(ground(x+dx,z+dz)!==null)continue;
         this.dummy.position.set(dx,dy,dz);
-        this.dummy.rotation.set(-Math.cos(t * 2.1 + i * 1.3) * 0.55, -a, 0);
+        this.dummy.rotation.set(-Math.cos(t*2.1+i*1.3)*.55,-a,0,'YXZ');
+        animate(this.pod,this.dolphins.count,Math.sin(t*5+i));
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
         this.dolphins.setMatrixAt(this.dolphins.count++, this.dummy.matrix);
       }
-      this.dolphins.visible=this.dolphins.count>0;
-      if(this.dolphins.visible)this.dolphins.instanceMatrix.needsUpdate = true;
+      upload(this.dolphins);
     }
 
     this.turtles.visible = wet || storm < 0.45;
@@ -125,13 +140,14 @@ export class MarineAmbient {
         const ty=getWaveHeight(x+tx,z+tz,t,storm)-(wet?1.1:.12);
         if(view && !view.visible(x+tx,ty,z+tz,.66,true,true))continue;
         this.dummy.position.set(tx,ty,tz);
-        this.dummy.rotation.set(0, -a, 0);
+        if(ground(x+tx,z+tz)!==null)continue;
+        this.dummy.rotation.set(0, Math.PI-a, 0,'YXZ');
+        animate(this.herd,this.turtles.count,Math.sin(t*2.5+i));
         this.dummy.scale.setScalar(0.95 + i * 0.15);
         this.dummy.updateMatrix();
         this.turtles.setMatrixAt(this.turtles.count++, this.dummy.matrix);
       }
-      this.turtles.visible=this.turtles.count>0;
-      if(this.turtles.visible)this.turtles.instanceMatrix.needsUpdate = true;
+      upload(this.turtles);
     }
 
     const whaleCycle = (t % 42) / 42;
@@ -141,6 +157,8 @@ export class MarineAmbient {
       const wx = x + Math.cos(wa) * 52;
       const wz = z + Math.sin(wa) * 52;
       const emerge = Math.sin((whaleCycle / 0.35) * Math.PI);
+      this.whale.visible=ground(wx,wz)===null&&ground(wx+4,wz)===null&&ground(wx-4,wz)===null&&ground(wx,wz+4)===null&&ground(wx,wz-4)===null;
+      pose(this.whale,Math.sin(t*1.6));
       this.whale.position.set(wx, getWaveHeight(wx, wz, t, storm) - 0.8 + emerge * 1.3, wz);
       this.whale.rotation.set(-Math.cos((whaleCycle / 0.35) * Math.PI) * 0.25, wa + Math.PI / 2, 0);
     }
@@ -162,9 +180,10 @@ export class MarineAmbient {
     }
   }
   dispose(){
-    this.scene.remove(this.fish,this.dolphins,this.turtles,this.whale,this.rain);
-    this.fish.geometry.dispose(); (this.fish.material as THREE.Material).dispose();
-    this.fish.dispose();
+    this.scene.remove(this.dolphins,this.turtles,this.whale,this.rain);
+    for(const {mesh} of this.fish){
+      this.scene.remove(mesh);mesh.geometry.dispose();(mesh.material as THREE.Material).dispose();mesh.dispose();
+    }
     this.dolphins.geometry.dispose(); (this.dolphins.material as THREE.Material).dispose();
     this.dolphins.dispose();
     this.turtles.geometry.dispose(); (this.turtles.material as THREE.Material).dispose();

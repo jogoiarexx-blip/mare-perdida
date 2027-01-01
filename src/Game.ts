@@ -60,7 +60,8 @@ import { DivePredators } from './ai/DivePredators';
 import { seabedHeight,oxygenCapacity } from './world/DiveLayout';
 import { ChunkManager } from './world/ChunkManager';
 import { GreenCampaign, anchoredNearGreenIsland, type GreenPointId } from './world/GreenCampaign';
-import { biomeLabel } from './world/ChunkLayout';
+import {CAST_RANGE,findSchools,SCHOOL_NAMES} from './world/Shoals';
+import { biomeLabel,chunkAt,islandForChunk } from './world/ChunkLayout';
 import { Discovery,helmStep,paddleStep,motorStep,radarIsland,MOTOR_CAPACITY,FUEL_SECONDS,deckDistance,bearing,cardinal,headingDegrees,minimapSvg } from './world/Navigation';
 import { WeatherSystem,weatherAt } from './world/Weather';
 import { WaterEffects } from './world/WaterEffects';
@@ -98,6 +99,9 @@ export class Game {
   private weather!: WeatherSystem;
   private sector!: SectorManager;
   private chunks!: ChunkManager;
+  private readonly groundAt=(x:number,z:number)=>this.chunks.groundHeight(x,z);
+  private readonly lastCast={host:-Infinity,guest:-Infinity};
+  private readonly partnerPosition=new THREE.Vector3();
   private landmarks!: MaritimeLandmarkManager;
   private readonly fauna=new IslandFauna();
   private dive!:DiveWorld;
@@ -270,6 +274,7 @@ export class Game {
   }
 
   private resetQuestEngine(){
+    this.lastCast.host=this.lastCast.guest=-Infinity;
     this.route=lighthouseRoute(this.seed,this.archipelago);
     this.quests.dispose();
     this.quests = new QuestEngine(this.bus, undefined, this.archipelago);
@@ -601,6 +606,7 @@ export class Game {
     this.wreckLooted = false;
     this.buoyInspected = false;
     this.sharkRepelledCount = 0;
+    this.shark.restore(undefined,this.raftRenderer,this.groundAt);
 
     this.resetQuestEngine();
     this.quests.syncFoundationCount(this.raftGrid.foundations.size);
@@ -629,7 +635,7 @@ export class Game {
     this.wreckLooted = data.worldFlags.wreckLooted;
     this.buoyInspected = data.worldFlags.buoyInspected;
     this.sharkRepelledCount = data.worldFlags.sharkRepelledCount;
-    this.shark.restore(data.bossState);
+
     this.waterFx.reset();
     this.player.position.set(data.playerPosition.x, data.playerPosition.y, data.playerPosition.z);
     this.chunks.reset(this.seed,this.options.quality==='baixo',data.depletedIslandResources??[],this.archipelago);
@@ -637,6 +643,7 @@ export class Game {
     this.fauna.reset(data.animalDeltas??[]);this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo',data.depletedDiveResources??[],this.archipelago);
     this.discovery.reset(data.discoveredChunks??[]);this.discovery.visit(this.player.position.x,this.player.position.z);this.helmKey=null;this.rowing=false;this.binocular=false;this.radarTimer=0;this.radarTarget=null;
     this.chunks.update(this.player.position.x,this.player.position.z,2);
+    this.shark.restore(data.bossState,this.raftRenderer,this.groundAt);
 
     for (const poi of this.sector.pois) {
       if (poi.id === 'destrocos_radio') poi.looted = this.wreckLooted;
@@ -999,11 +1006,11 @@ export class Game {
         this.sfx.playSharkAlert();
         this.hud.pushToast('Mordida do tubarão! Suba na jangada!', 'danger');
       },
-      () => this.sfx.playSharkAlert()
+      () => this.sfx.playSharkAlert(),this.groundAt
     );
     // O dano estrutural só é aplicado na entrada em BITING; demais alterações
     // já sincronizam nas ações de construção, reparo, restauração e colheita.
-    if(previousSharkState!=='BITING'&&this.shark.state==='BITING'){
+    if(previousSharkState!=='BITING'&&this.shark.state==='BITING'&&!this.shark.targetingSwimmer){
       this.raftRenderer.syncWithGrid(this.raftGrid);
       this.quests.syncFoundationCount(this.raftGrid.foundations.size);
     }
@@ -1070,7 +1077,8 @@ export class Game {
     this.dive.prepareView(view,eye.y<waterLine+.2,this.clock.elapsedSeconds);
     this.sector.prepareView(view,this.options.shadows);
     this.landmarks.prepareView(view,this.options.shadows);
-    this.ambient.update(eye.x,eye.z,eye.y,this.clock.elapsedSeconds,this.weather.stormFactor,this.options.quality!=='alto',view,this.options.particles);
+    this.ambient.update(eye.x,eye.z,eye.y,this.clock.elapsedSeconds,this.weather.stormFactor,this.options.quality!=='alto',view,this.options.particles,
+      this.seed,this.groundAt,this.player.position,this.shark.getPosition());
     this.skyDome.update(eye,this.clock.elapsedSeconds,this.weather.sunLight,horizon,
       this.weather.daylight,this.weather.stormFactor,this.weather.weather==='neblina',submerged);
     this.ocean.update(eye.x,eye.z,this.clock.elapsedSeconds,this.weather.stormFactor,
@@ -1185,6 +1193,7 @@ export class Game {
       const itemId = slot?.itemId;
       this.heldTools.trigger(itemId);
       if (itemId === 'remo') { this.toggleRowing(); return; }
+      if(itemId==='vara_pesca')return this.exploreAction({kind:'fish'});
       if (itemId === 'combustivel') {
         if(this.peerSession.host)this.refuelMotor();
         else this.exploreAction({kind:'station',station:'motor'});
@@ -1260,6 +1269,7 @@ export class Game {
 
     // Isca contra tubarão
     if (itemId === 'isca') {
+      if(this.shark.state==='REPELLED'){this.hud.pushToast('O tubarão já recuou.','info');return;}
       const dir = new THREE.Vector3();
       this.camera.getWorldDirection(dir);
       const dropPos = this.player.position.clone().addScaledVector(dir, 6);
@@ -1306,14 +1316,7 @@ export class Game {
       return;
     }
 
-    // Vara de pesca
-    if (itemId === 'vara_pesca') {
-      this.inventory.damageSlot(this.inventory.selectedHotbar, 1);
-      this.collectLoot([{ itemId: 'peixe_cru', count: 1 }], 'fishing');
-      this.bus.emit('fishCaught', { count: 1 });
-      this.sfx.playSplash();
-      return;
-    }
+    if(itemId==='vara_pesca')return this.exploreAction({kind:'fish'});
 
     // Gancho de coleta (ou coleta manual próxima se ainda não tiver gancho)
     if (itemId === 'gancho') {
@@ -1376,6 +1379,16 @@ export class Game {
       dive: this.dive,
       sector: this.sector,
       markers: this.mapMarkers,
+      fishing:{
+        seed:this.seed,time:this.clock.elapsedSeconds,lastCast:this.lastCast,
+        caught:(owner:'host'|'guest',count:number,name?:string)=>{
+          this.bus.emit('fishCaught',{count});
+          if(owner==='host'){
+            this.sfx.playSplash();
+            this.hud.pushToast((name??'Pesca')+' · +'+count+(count===1?' peixe':' peixes'),'success');
+          }
+        }
+      },
       interact:(actor:ExploreActorContext,command:Extract<ExploreAction,{kind:'green'|'station'}>)=>{
         const {position:p,inventory}=actor;
         if(command.kind==='green'){
@@ -2464,12 +2477,13 @@ export class Game {
     const playerCount = peer.online ? 2 : 1;
     this.shark.setPlayerCount(playerCount);
 
-    // Escolhe o jogador mais próximo do tubarão para perseguição na água
-    const targetPos =
-      remote && remote.wet && (!this.player.inWater || Math.hypot(remote.x - this.shark.getPosition().x, remote.z - this.shark.getPosition().z) < this.player.position.distanceTo(this.shark.getPosition()))
-        ? new THREE.Vector3(remote.x, remote.y, remote.z)
-        : this.player.position;
-    const targetWet = targetPos === this.player.position ? this.player.inWater : Boolean(remote?.wet);
+    const guestPos=remote&&!this.guestDowned?this.partnerPosition.set(remote.x,remote.y,remote.z):null;
+    const hostWet=this.player.inWater&&!this.hostDowned;
+    const guestWet=!!(remote?.wet&&guestPos);
+    const jaw=this.shark.getPosition();
+    const targetPos=guestPos&&guestWet&&(!hostWet||guestPos.distanceToSquared(jaw)<this.player.position.distanceToSquared(jaw))
+      ?guestPos:this.player.position;
+    const targetWet=targetPos===this.player.position?hostWet:guestWet;
 
     const prevState = this.shark.state;
     this.shark.update(
@@ -2484,32 +2498,32 @@ export class Game {
         if (targetPos === this.player.position) this.applyHostDamage(dmg);
         else this.applyGuestDamage(dmg);
       },
-      () => this.sfx.playSharkAlert()
+      () => this.sfx.playSharkAlert(),this.groundAt
     );
-    if (prevState !== 'BITING' && this.shark.state === 'BITING') {
+    if (prevState !== 'BITING' && this.shark.state === 'BITING'&&!this.shark.targetingSwimmer) {
       this.raftRenderer.syncWithGrid(this.raftGrid);
     }
 
-    // Fauna e predadores seguem o jogador mais próximo
-    const hostOnLand = !this.player.inWater && this.chunks.groundHeight(this.player.position.x, this.player.position.z) !== null;
-    const island = this.chunks.nearestIsland(this.player.position.x, this.player.position.z);
-    this.fauna.update(
-      dt,
-      island,
-      this.player.position,
-      hostOnLand && !this.hostDowned,
-      (dmg, name) => { this.applyHostDamage(dmg); this.hud.pushToast(`${name} atacou!`, 'danger'); },
-      (x, z, y, fx, fz) => this.chunks.blocksMovement(x, z, y, fx, fz)
-    );
-    this.predators.update(
-      dt,
-      this.player.position,
-      this.player.underwater && !this.hostDowned,
-      this.seed,
-      this.options.quality === 'baixo',
-      (dmg, name) => { this.applyHostDamage(dmg); this.hud.pushToast(`${name} atacou!`, 'danger'); },
-      (x, z) => this.chunks.groundHeight(x, z)
-    );
+    // Uma ilha e uma zona de mergulho ativas. Cada animal escolhe o jogador
+    // vivo mais próximo naquele ambiente, inclusive se o anfitrião ficou a bordo.
+    const hostPos=this.player.position;
+    const hostOnLand=!this.hostDowned&&!this.player.inWater&&(this.groundAt(hostPos.x,hostPos.z)??0)>.45;
+    const guestOnLand=guestPos&&!remote?.wet&&(this.groundAt(guestPos.x,guestPos.z)??0)>.45;
+    const hurtHost=(dmg:number,name:string)=>{this.applyHostDamage(dmg);this.hud.pushToast(name+' atacou!','danger');};
+    const hurtGuest=(dmg:number)=>this.applyGuestDamage(dmg);
+    const guestLand=guestPos&&guestOnLand&&!hostOnLand;
+    const walker=guestLand&&guestPos?guestPos:hostPos;
+    const {cx,cz}=chunkAt(walker.x,walker.z);
+    const island=guestLand?islandForChunk(this.seed,cx,cz,this.archipelago):this.chunks.nearestIsland(walker.x,walker.z);
+    this.fauna.update(dt,island,walker,hostOnLand||!!guestLand,guestLand?hurtGuest:hurtHost,
+      (x,z,y,fx,fz)=>this.chunks.blocksMovement(x,z,y,fx,fz),
+      guestPos&&guestOnLand&&hostOnLand?{position:guestPos,damage:hurtGuest}:undefined);
+    const hostDive=this.player.underwater&&!this.hostDowned;
+    const guestDive=guestPos&&guestWet&&guestPos.y+1.58<getWaveHeight(guestPos.x,guestPos.z,this.clock.elapsedSeconds,this.weather.stormFactor)+.05;
+    const leadGuest=guestDive&&!hostDive;
+    this.predators.update(dt,guestPos&&leadGuest?guestPos:hostPos,hostDive||!!guestDive,this.seed,
+      this.options.quality==='baixo',leadGuest?hurtGuest:hurtHost,this.groundAt,
+      guestPos&&guestDive&&hostDive?{position:guestPos,damage:hurtGuest}:undefined);
 
     // Processar requisições de combate do convidado
     const guest = this.guestInventory;
@@ -2583,7 +2597,9 @@ export class Game {
     const buoyancy = StructureGraph.computeBuoyancy(this.raftGrid);
     const prompt = this.computePromptText();
     const sharkWarning =
-      this.shark.state === 'TELEGRAPH'
+      this.shark.targetingSwimmer
+        ? this.shark.state==='TELEGRAPH'?'Mordida na água! Saia do círculo ou use a lança.':'Mandíbula Branca · bote na água'
+        : this.shark.state === 'TELEGRAPH'
         ? `Mordida iminente! Use Lança (${this.shark.hp}/${this.shark.maxHp} HP)`
         : this.shark.state === 'BITING'
           ? 'Tubarão atacando a jangada!'
@@ -2660,6 +2676,15 @@ export class Game {
     });
   }
 
+  private fishingHint(){
+    const p=this.player.position;
+    const school=findSchools(this.seed,p.x,p.z,this.clock.elapsedSeconds,this.groundAt)[0];
+    if(!school)return '[F/Usar] Pescar · procure cardumes no mar';
+    const dir=cardinal(bearing(school.x-p.x,school.z-p.z));
+    return '[F/Usar] Pescar · '+SCHOOL_NAMES[school.kind]+
+      (school.distance<=CAST_RANGE?' · pesca dupla':' · '+Math.ceil(school.distance)+' m '+dir);
+  }
+
   private computePromptText(): string {
     if(this.peerSession&&!this.buildRecipe){
       const myDowned = this.peerSession.host ? this.hostDowned : this.guestDowned;
@@ -2675,6 +2700,7 @@ export class Game {
       const green=this.greenCampaign.nearby(this.greenTarget(),this.player.position);
       if(green)return '[E/Ação] '+green.label;
       if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
+      if(this.inventory.getSelectedSlot()?.itemId==='vara_pesca')return this.fishingHint();
       if(this.player.underwater){const p=this.player.position,dn=this.dive.nearest(p.x,p.y,p.z);if(dn)return '[E/Ação] '+dn.label;}
       const poi=this.sector.pois.find(p=>!p.looted&&Math.hypot(p.x-this.player.position.x,p.z-this.player.position.z)<=5.2);
       if(poi)return poi.id==='boia_vermelha'?'[E/Ação] Inspecionar boia':'[E/Ação] Recuperar peças do rádio';
@@ -2697,6 +2723,7 @@ export class Game {
     if(!this.player.inWater){const p=this.player.position,local=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);if(nearbyStair(this.raftGrid,local.x,local.y))return p.y-this.raftRenderer.root.position.y>UPPER_Y-.5?'[E/Ação] Descer ao convés':'[E/Ação] Subir ao segundo andar';}
     const site=this.nearbySite();
     if(site)return '[E/Ação] '+site.action;
+    if(!this.buildRecipe&&this.inventory.getSelectedSlot()?.itemId==='vara_pesca')return this.fishingHint();
     const green=!this.player.inWater?this.greenCampaign.nearby(this.greenTarget(),this.player.position):null;if(green)return '[E/Ação] '+green.label;
     if (this.buildRecipe && !this.ghostTarget) return 'Aponte para o convés ou uma borda próxima (até 5,5 m).';
     if (this.buildRecipe && this.ghostTarget && !this.ghostTarget.valid) return this.ghostTarget.reason;
@@ -2747,7 +2774,7 @@ export class Game {
     if(sel?.itemId==='remo')return '[O / Click] Remar · [H] Âncora';
     if (sel?.itemId === 'gancho') return '[Click / F] Lançar gancho';
     if (sel?.itemId === 'lanca') return '[Click / F] Atacar com lança';
-    if (sel?.itemId === 'vara_pesca') return '[Click / F] Pescar';
+
     if (sel?.itemId === 'martelo_reparo'){
       const cell=this.findNearestDamagedFoundation(3.2);
       return cell?'Reparar · '+Math.ceil(cell.hp)+'/'+cell.maxHp+' HP · '+(this.hud.touchActive?'Usar':'F'):'Nenhum dano ao alcance';

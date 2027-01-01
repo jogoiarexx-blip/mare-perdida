@@ -1,3 +1,4 @@
+import { CAST_RANGE, findSchools, SCHOOL_NAMES } from '../world/Shoals';
 import type { Inventory } from '../player/Inventory';
 import type { ChunkManager } from '../world/ChunkManager';
 import type { DiveWorld } from '../world/DiveWorld';
@@ -10,6 +11,12 @@ export interface ExploreWorldContext {
   sector: SectorManager;
   markers: Map<'host' | 'guest', MapMarker>;
   interact?: (actor:ExploreActorContext,command:Extract<ExploreAction,{kind:'green'|'station'}>)=>ExploreResult;
+  fishing?: {
+    seed:number;
+    time:number;
+    lastCast:Record<'host'|'guest',number>;
+    caught:(owner:'host'|'guest',count:number,name?:string)=>void;
+  };
   visitLighthouse?: (actor:ExploreActorContext,siteId:string)=>ExploreResult;
   onPoiLooted?: (poiId: 'destrocos_radio' | 'boia_vermelha') => void;
   onLootCollected?: (items: ReadonlyArray<{ itemId: string; count: number }>, source: string) => void;
@@ -41,6 +48,27 @@ export function executeExploreAction(
   actor: ExploreActorContext,
   cmd: ExploreAction
 ): ExploreResult {
+  if(cmd.kind==='fish'){
+    const info=world.fishing;
+    if(!info)return {ok:false,reason:'Pesca indisponível.'};
+    const {position:p,inventory,owner}=actor;
+    const rod=inventory.getSelectedSlot()?.itemId==='vara_pesca'?inventory.selectedHotbar:
+      inventory.slots.findIndex(s=>s?.itemId==='vara_pesca');
+    if(rod<0)return {ok:false,reason:'Você precisa de uma vara de pesca.'};
+    if(info.time-info.lastCast[owner]<1.2)return {ok:false,reason:'Espere a linha voltar.'};
+    const ground=(x:number,z:number)=>world.chunks.groundHeight(x,z);
+    const school=findSchools(info.seed,p.x,p.z,info.time,ground)[0];
+    if(p.y< -1.9||((ground(p.x,p.z)??-20)>.45&&(!school||school.distance>CAST_RANGE)))
+      return {ok:false,reason:'Pesque na jangada ou perto de um cardume na praia.'};
+    const bonus=school&&school.distance<=CAST_RANGE;
+    const count=bonus&&!inventory.clone().addItem('peixe_cru',2).overflow?2:1;
+    if(inventory.addItem('peixe_cru',count).overflow)return {ok:false,reason:'Abra espaço na mochila para pescar.'};
+    inventory.damageSlot(rod,1);
+    info.lastCast[owner]=info.time;
+    world.onLootCollected?.([{itemId:'peixe_cru',count}],'fishing');
+    info.caught(owner,count,bonus?SCHOOL_NAMES[school.kind]:undefined);
+    return {ok:true};
+  }
   if(cmd.kind==='station'||cmd.kind==='green'){
     return world.interact?.(actor,cmd)??{ok:false,reason:'Interação indisponível.'};
   }
