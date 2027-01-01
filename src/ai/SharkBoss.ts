@@ -355,12 +355,11 @@ export class SharkBoss {
   /** Ajusta vida máxima conforme número de jogadores sem reduzir HP atual em combate. */
   setPlayerCount(players: number): void {
     const targetMax = Math.round(100 * (1 + 0.55 * Math.max(0, players - 1)));
-    const wasFull = this.hp >= this.maxHp;
-    this.maxHp = targetMax;
-    this.hp=Math.min(this.hp,targetMax);
-    if (wasFull && this.state === 'PATROL') {
-      this.hp = targetMax;
-    }
+    // Não recalcular uma luta em andamento a cada perda de conexão.
+    // Com vida cheia e em patrulha, a próxima luta já usa o tamanho atual da dupla.
+    if(this.state!=='PATROL'||this.hp!==this.maxHp)return;
+    this.maxHp=targetMax;
+    this.hp=targetMax;
   }
 
   getNetworkSnapshot(): SharkSyncView {
