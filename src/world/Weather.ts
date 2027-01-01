@@ -26,8 +26,8 @@ export class WeatherSystem {
   daylight = 1;
 
   private readonly daySky = new THREE.Color(0xa6daef);
-  private readonly duskSky = new THREE.Color(0xff9459);
-  private readonly nightSky = new THREE.Color(0x102139);
+  private readonly duskSky = new THREE.Color(0xff8856);
+  private readonly nightSky = new THREE.Color(0x183450);
   private readonly rainSky = new THREE.Color(0x617483);
   private readonly warmSun = new THREE.Color(0xff9d53);
   private readonly daySun = new THREE.Color(0xfff3db);
@@ -69,7 +69,7 @@ export class WeatherSystem {
   update(timeOfDay: number, anchorX: number, anchorZ: number, dt: number): void {
     this.weatherElapsed+=dt;
     const targetStorm = this.weather === 'tempestade' ? 1.0 : this.weather === 'chuva' ? 0.55 : 0;
-    this.stormFactor = THREE.MathUtils.lerp(this.stormFactor, targetStorm, Math.min(1, dt * 0.8));
+    this.stormFactor = THREE.MathUtils.lerp(this.stormFactor, targetStorm*(.92+.08*Math.sin(this.weatherElapsed*.22)), Math.min(1, dt * 0.8));
 
     // Ângulo solar ao longo do ciclo 0..1
     const angle = (timeOfDay - 0.25) * Math.PI * 2;
@@ -82,7 +82,7 @@ export class WeatherSystem {
 
     const dayAmount = THREE.MathUtils.clamp((sunElev + 0.15) / 0.55, 0, 1);
     this.daylight=dayAmount;
-    const duskAmount = THREE.MathUtils.clamp(1 - Math.abs(sunElev) * 4.2, 0, 1);
+    const duskAmount = THREE.MathUtils.clamp(1 - Math.abs(sunElev) * 3.45, 0, 1);
 
     this.currentSky.copy(this.nightSky).lerp(this.daySky, dayAmount);
     this.currentSky.lerp(this.duskSky, duskAmount * 0.78);
@@ -97,12 +97,12 @@ export class WeatherSystem {
     }
 
     this.sunLight.color.copy(this.moonSun).lerp(this.daySun, dayAmount).lerp(this.warmSun, duskAmount * 0.68);
-    this.sunLight.intensity = THREE.MathUtils.lerp(0.28, 1.9, dayAmount) * (1 - this.stormFactor * 0.35);
+    this.sunLight.intensity = THREE.MathUtils.lerp(0.36, 1.9, dayAmount) * (1 - this.stormFactor * 0.35);
     // Clarão distante e suave, mais frequente durante tempestades sem criar luz extra.
     const cycle = this.weather === 'tempestade' ? 11 : 23;
     const peak = this.weather === 'tempestade' ? 8 : 17;
     const hasStorm = (this.weather === 'chuva' || this.weather === 'tempestade') && this.stormFactor > 0.35;
     const lightning = hasStorm ? Math.max(0, 1 - Math.abs((this.weatherElapsed % cycle) - peak) * 2.2) : 0;
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.4, 1.04, dayAmount) + lightning * (this.weather === 'tempestade' ? 0.45 : 0.22);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.55, 1.04, dayAmount) + lightning * (this.weather === 'tempestade' ? 0.45 : 0.22);
   }
 }

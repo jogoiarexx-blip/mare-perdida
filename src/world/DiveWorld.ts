@@ -43,7 +43,8 @@ export class DiveWorld{
   if(field)coastalSurface(this.floorMat,field,this.tide);
  }
  get loadedCount(){return this.tiles.size;}
- reset(seed:number,low:boolean,ids:readonly string[]=[]){this.clear();this.seed=seed;this.low=low;this.used.clear();for(const id of ids)if(validDiveId(id))this.used.add(id);}
+ private archipelago=false;
+ reset(seed:number,low:boolean,ids:readonly string[]=[],archipelago=this.archipelago){this.archipelago=archipelago;this.clear();this.seed=seed;this.low=low;this.used.clear();for(const id of ids)if(validDiveId(id))this.used.add(id);}
  serialize(){return [...this.used].sort();}
  setQuality(low:boolean){if(low!==this.low)this.reset(this.seed,low,this.serialize());}
  private remove(t:Tile){this.group.remove(t.root);t.floor.geometry.dispose();for(const o of t.root.children)if(o instanceof THREE.InstancedMesh)o.dispose();t.root.clear();}
@@ -94,10 +95,10 @@ export class DiveWorld{
  private create(tx:number,tz:number):Tile{
   const root=new THREE.Group();root.position.set(tx*64,0,tz*64);
   const floor=new THREE.Mesh(seabedGeometry(this.seed,tx,tz,this.low?12:20),this.floorMat);root.add(floor);
-  const nodes=diveNodes(this.seed,tx,tz),meshes=new Map<string,THREE.Mesh>();
+  const nodes=diveNodes(this.seed,tx,tz,this.archipelago),meshes=new Map<string,THREE.Mesh>();
   let room:DiveNode|undefined;
   for(const n of nodes){
-   if(n.kind==='destroco'&&hasWreckRoom(this.seed,n)){room=n;const hull=new THREE.Mesh(this.hull,this.mats.destroco);hull.position.set(n.x-root.position.x,n.y,n.z-root.position.z);root.add(hull);}
+   if(n.kind==='destroco'&&hasWreckRoom(this.seed,n,this.archipelago)){room=n;const hull=new THREE.Mesh(this.hull,this.mats.destroco);hull.position.set(n.x-root.position.x,n.y,n.z-root.position.z);root.add(hull);}
    if(this.used.has(n.id))continue;
    const m=new THREE.Mesh(n.kind==='alga'?this.algae:n.kind==='minerio'?this.rock:n.kind==='bau_raro'?this.rareChest:this.wreck,n.kind==='bau_raro'?this.rareMat:this.mats[n.kind]);m.position.set(n.x-root.position.x,n.y+(n.kind==='minerio'?.24:0),n.z-root.position.z);root.add(m);meshes.set(n.id,m);}
   const count=this.low?8:18,corals=new THREE.InstancedMesh(this.coral,this.coralMat,count);
@@ -105,7 +106,7 @@ export class DiveWorld{
   corals.instanceMatrix.needsUpdate=true;corals.computeBoundingSphere();root.add(corals);this.group.add(root);return {room,root,floor,nodes,meshes};
  }
  blocksMovement(x:number,z:number,y:number,fromX:number,fromZ:number):boolean{
-  for(const t of this.tiles.values())for(const n of t.nodes)if(n.kind==='destroco'&&hasWreckRoom(this.seed,n)&&wreckWall(x,z,y,n)&&!wreckWall(fromX,fromZ,y,n))return true;
+  for(const {room} of this.tiles.values())if(room&&wreckWall(x,z,y,room)&&!wreckWall(fromX,fromZ,y,room))return true;
   return false;
  }
  nearest(x:number,y:number,z:number):DiveNode|null{let best:DiveNode|null=null,dist=9;for(const t of this.tiles.values())for(const n of t.nodes){if(this.used.has(n.id))continue;const d=(x-n.x)**2+(y-n.y-.4)**2+(z-n.z)**2;if(d<dist){dist=d;best=n;}}return best;}
@@ -114,7 +115,7 @@ export class DiveWorld{
   if(!validDiveId(id)||this.used.has(id))return {ok:false,loot:[],reason:'Recurso submerso já coletado.'};
   const parts=id.split(':');const tx=Number(parts[1]),tz=Number(parts[2]);
   const loaded=this.tiles.get(tx+':'+tz);
-  const nodes=loaded?loaded.nodes:diveNodes(this.seed,tx,tz);
+  const nodes=loaded?loaded.nodes:diveNodes(this.seed,tx,tz,this.archipelago);
   const node=nodes.find(n=>n.id===id);
   if(!node)return {ok:false,loot:[],reason:'Recurso submerso não encontrado.'};
   if((x-node.x)**2+(y-node.y-.4)**2+(z-node.z)**2>12)return {ok:false,loot:[],reason:'Aproxime-se do recurso submerso.'};

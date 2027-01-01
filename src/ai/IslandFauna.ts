@@ -1,20 +1,40 @@
 import * as THREE from 'three';
 import {SeededRng} from '../core/SeededRng';
-import {islandHeight,type IslandSpec} from '../world/ChunkLayout';
+import {resourcesForIsland} from '../world/IslandResources';
+import {islandBiome,islandHeight,type IslandSpec} from '../world/ChunkLayout';
 import {combine} from '../render/DetailGeometry';
 import type { FaunaSyncView } from '../net/CombatProtocol';
 import { shortestAngle } from '../net/PresenceProtocol';
 
-export type AnimalKind='caranguejo'|'javali';
-export type AnimalState='patrulha'|'persegue'|'prepara'|'recupera'|'retorna'|'morto';
+export type AnimalKind='caranguejo'|'javali'|'tartaruga';
+export type AnimalState='patrulha'|'foge'|'persegue'|'prepara'|'recupera'|'retorna'|'morto';
 export interface AnimalDef {id:string;kind:AnimalKind;x:number;y:number;z:number;}
 export interface AnimalDelta {id:string;x:number;z:number;claimed:boolean;}
 export const ANIMALS={
+  tartaruga:{name:'Tartaruga',hp:50,damage:0,speed:1.65,alert:6,reach:0,meat:1},
   caranguejo:{name:'Caranguejo',hp:35,damage:7,speed:1.35,alert:5,reach:1.25,meat:1},
   javali:{name:'Javali',hp:80,damage:16,speed:3.2,alert:10,reach:1.65,meat:3}
 } as const;
 export function islandAnimals(spec:IslandSpec):AnimalDef[]{
   const rng=new SeededRng(spec.seed+':fauna:v1');
+  if(spec.size){
+    const biome=islandBiome(spec);
+    const count=spec.size==='pequena'?rng.int(0,2):spec.size==='grande'?rng.int(4,6):rng.int(2,4);
+    const animals:AnimalDef[]=[],resources=resourcesForIsland(spec);
+    const pool:AnimalKind[]=biome==='arenoso'?['tartaruga','caranguejo']:
+      biome==='verde'?['javali','javali','caranguejo']:biome==='rochoso'?['caranguejo','javali']:['caranguejo','tartaruga','javali'];
+    for(let i=0;i<count;i++){
+      const kind=spec.size==='pequena'?rng.pick(['caranguejo','tartaruga'] as const):rng.pick(pool);
+      for(let n=0;n<20;n++){
+        const a=rng.range(0,Math.PI*2),r=spec.radius*(kind==='javali'?rng.range(.25,.52):rng.range(.54,.73));
+        const x=spec.x+Math.cos(a)*r,z=spec.z+Math.sin(a)*r,y=islandHeight(spec,x,z);
+        if(y===null||y<.52||r<4.6||resources.some(p=>Math.hypot(p.x-x,p.z-z)<p.radius+.85)||
+          animals.some(p=>Math.hypot(p.x-x,p.z-z)<1.5))continue;
+        animals.push({id:spec.id+':animal:'+i,kind,x,y,z});break;
+      }
+    }
+    return animals;
+  }
   return Array.from({length:3},(_,i)=>{
     const kind:AnimalKind=i===2?'javali':'caranguejo';
     const angle=rng.range(0,Math.PI*2),r=spec.radius*rng.range(kind==='javali'?.22:.55,kind==='javali'?.47:.72);
@@ -25,12 +45,15 @@ export function islandAnimals(spec:IslandSpec):AnimalDef[]{
 export function validAnimalDelta(v:unknown):v is AnimalDelta{
   if(!v||typeof v!=='object')return false;
   const a=v as Partial<AnimalDelta>;
-  return typeof a.id==='string'&&/^island:-?\d{1,9}:-?\d{1,9}:animal:[0-2]$/.test(a.id)&&typeof a.x==='number'&&Number.isFinite(a.x)&&typeof a.z==='number'&&Number.isFinite(a.z)&&typeof a.claimed==='boolean';
+  return typeof a.id==='string'&&/^island:-?\d{1,9}:-?\d{1,9}:animal:[0-5]$/.test(a.id)&&typeof a.x==='number'&&Number.isFinite(a.x)&&typeof a.z==='number'&&Number.isFinite(a.z)&&typeof a.claimed==='boolean';
 }
 export function animalGeometry(kind:AnimalKind):THREE.BufferGeometry{
   const parts:THREE.BufferGeometry[]=[];
   const oval=(x:number,y:number,z:number,sx:number,sy:number,sz:number)=>new THREE.SphereGeometry(1,8,5).scale(sx,sy,sz).translate(x,y,z);
-  if(kind==='caranguejo'){
+  if(kind==='tartaruga'){
+    parts.push(oval(0,.24,0,.42,.23,.54),oval(0,.25,.55,.15,.13,.18));
+    for(const x of [-.36,.36])for(const z of [-.29,.28])parts.push(oval(x,.1,z,.19,.08,.14));
+  }else if(kind==='caranguejo'){
     parts.push(oval(0,.19,0,.34,.19,.29));
     for(const side of [-1,1]){
       for(let i=0;i<3;i++)parts.push(new THREE.BoxGeometry(.32,.06,.075).rotateY(side*(i-1)*.28).translate(side*.38,.10,(i-1)*.16));
@@ -50,11 +73,13 @@ export class IslandFauna {
   private readonly dead=new Map<string,AnimalDelta>();
   private readonly actors:Actor[]=[];
   private island:IslandSpec|null=null;
+  private readonly turtleGeo=animalGeometry('tartaruga');
+  private geometry(kind:AnimalKind){return kind==='tartaruga'?this.turtleGeo:kind==='javali'?this.boarGeo:this.crabGeo;}
   private readonly crabGeo=animalGeometry('caranguejo');
   private readonly boarGeo=animalGeometry('javali');
   private readonly bagGeo=new THREE.BoxGeometry(.35,.24,.35);
   private readonly bagMat=new THREE.MeshStandardMaterial({color:0xd7b06f,roughness:1});
-  private readonly normal={caranguejo:new THREE.MeshStandardMaterial({color:0xbb513b,roughness:.84}),javali:new THREE.MeshStandardMaterial({color:0x73503a,roughness:1})};
+  private readonly normal={tartaruga:new THREE.MeshStandardMaterial({color:0x668b49,roughness:.88}),caranguejo:new THREE.MeshStandardMaterial({color:0xbb513b,roughness:.84}),javali:new THREE.MeshStandardMaterial({color:0x73503a,roughness:1})};
   private readonly alertMat=new THREE.MeshStandardMaterial({color:0xe5a03c,emissive:0x6b2905,roughness:.8});
   private attackCooldown=0;
   get activeCount(){return this.actors.filter(a=>a.state!=='morto').length;}
@@ -66,7 +91,7 @@ export class IslandFauna {
     for(const def of islandAnimals(spec)){
       const d=this.dead.get(def.id);
       if(d?.claimed)continue;
-      const mesh=new THREE.Mesh(def.kind==='caranguejo'?this.crabGeo:this.boarGeo,this.normal[def.kind]);
+      const mesh=new THREE.Mesh(this.geometry(def.kind),this.normal[def.kind]);
       const bag=new THREE.Mesh(this.bagGeo,this.bagMat);bag.visible=Boolean(d);
       mesh.position.set(def.x,def.y,def.z);mesh.visible=!d;
       if(d){const height=islandHeight(spec,d.x,d.z);bag.position.set(height===null?def.x:d.x,(height??def.y)+.12,height===null?def.z:d.z);}
@@ -86,8 +111,9 @@ export class IslandFauna {
       const p=a.mesh.position,d=ANIMALS[a.def.kind],dist=Math.hypot(player.x-p.x,player.z-p.z);
       const homeDist=Math.hypot(p.x-a.def.x,p.z-a.def.z);
       if(a.state==='prepara'){
-        a.timer-=dt;
+        a.timer-=dt;a.mesh.rotation.x=-.28*Math.sin(Math.PI*a.timer/.75);
         if(a.timer<=0){
+          a.mesh.rotation.x=0;
           if(playerOnLand&&dist<=d.reach+.2&&Math.abs(player.y-p.y)<1.5)damage(d.damage,d.name);
           a.state='recupera';a.timer=1.4;a.mesh.material=this.normal[a.def.kind];
         }
@@ -96,17 +122,28 @@ export class IslandFauna {
       if(a.state==='recupera'){a.timer-=dt;if(a.timer<=0)a.state='patrulha';continue;}
       if(dist>24&&homeDist<1)continue;
       const chase=playerOnLand&&dist<d.alert&&homeDist<12&&Math.abs(player.y-p.y)<3;
-      if(chase&&dist<d.reach){a.state='prepara';a.timer=.75;a.mesh.material=this.alertMat;continue;}
+      if(chase&&d.damage>0&&dist<d.reach){a.state='prepara';a.timer=.75;a.mesh.material=this.alertMat;continue;}
       let tx:number,tz:number,speed:number;
-      if(chase){a.state='persegue';tx=player.x;tz=player.z;speed=d.speed;}
+      if(chase&&d.damage===0){
+        a.state='foge';tx=p.x+(p.x-player.x);tz=p.z+(p.z-player.z);speed=d.speed;
+        if(dist<.01){tx=a.def.x+1;tz=a.def.z;}
+      }else if(chase){a.state='persegue';tx=player.x;tz=player.z;speed=d.speed;}
       else if(homeDist>5){a.state='retorna';tx=a.def.x;tz=a.def.z;speed=d.speed*.7;}
       else{a.state='patrulha';a.angle+=dt*.45;tx=a.def.x+Math.cos(a.angle)*2;tz=a.def.z+Math.sin(a.angle)*2;speed=d.speed*.42;}
       const dx=tx-p.x,dz=tz-p.z,mag=Math.hypot(dx,dz);
       if(mag<.04)continue;
       const step=Math.min(mag,speed*dt),nx=p.x+dx/mag*step,nz=p.z+dz/mag*step;
-      const y=islandHeight(spec,nx,nz);
-      if(y!==null&&y>.45&&!blocked(nx,nz,y,p.x,p.z)){p.set(nx,y,nz);a.mesh.rotation.y=Math.atan2(dx,dz);}
-      else {a.angle+=.4;a.state='retorna';}
+      // Desviar pela tangente quando a direção direta cruza uma rocha ou a praia.
+      const yaw=Math.atan2(dx,dz);
+      for(let k=0;k<3;k++){
+        const heading=yaw+(k===0?0:k===1?1.38:-1.38);
+        const x=k? p.x+Math.sin(heading)*step:nx,z=k?p.z+Math.cos(heading)*step:nz;
+        const y=islandHeight(spec,x,z);
+        if(y===null||y<=.45||blocked(x,z,y,p.x,p.z))continue;
+        p.set(x,y,z);a.mesh.rotation.y=heading;
+        a.mesh.rotation.z=.07*Math.sin((x+z)*6);
+        break;
+      }
     }
   }
   nearestThreat(p:THREE.Vector3,range=3):Actor|null{
@@ -118,6 +155,7 @@ export class IslandFauna {
   warning(p:THREE.Vector3):string|null{
     const a=this.nearestThreat(p,5);
     if(!a)return null;
+    if(a.def.kind==='tartaruga')return null;
     return ANIMALS[a.def.kind].name+' · '+a.hp+' HP'+(a.state==='prepara'?' — ataque iminente!':'');
   }
   strike(p:THREE.Vector3):{name:string;hp:number;killed:boolean;hit:boolean}|null{
@@ -167,7 +205,7 @@ export class IslandFauna {
     for (const v of list) {
       let a = this.actors.find((x) => x.def.id === v.id);
       if (!a) {
-        const mesh = new THREE.Mesh(v.kind === 'caranguejo' ? this.crabGeo : this.boarGeo, this.normal[v.kind]);
+        const mesh = new THREE.Mesh(this.geometry(v.kind), this.normal[v.kind]);
         const bag = new THREE.Mesh(this.bagGeo, this.bagMat);
         mesh.position.set(v.x, v.y, v.z);
         bag.position.set(v.x, v.y + 0.12, v.z);
@@ -188,5 +226,5 @@ export class IslandFauna {
       a.bag.position.set(v.x, v.y + 0.12, v.z);
     }
   }
-  dispose(){this.clear();this.crabGeo.dispose();this.boarGeo.dispose();this.bagGeo.dispose();this.bagMat.dispose();this.normal.caranguejo.dispose();this.normal.javali.dispose();this.alertMat.dispose();}
+  dispose(){this.clear();this.turtleGeo.dispose();this.normal.tartaruga.dispose();this.crabGeo.dispose();this.boarGeo.dispose();this.bagGeo.dispose();this.bagMat.dispose();this.normal.caranguejo.dispose();this.normal.javali.dispose();this.alertMat.dispose();}
 }

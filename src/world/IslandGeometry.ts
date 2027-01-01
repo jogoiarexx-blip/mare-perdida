@@ -6,6 +6,10 @@ import { combine } from '../render/DetailGeometry';
 export function islandTerrain(spec:IslandSpec,segments:number):THREE.BufferGeometry {
   const positions:number[]=[0,spec.height,0],colors:number[]=[],indices:number[]=[];
   const palette={tropical:[0x5d874a,0x698f50,0x769952,0xc6ab70,0xe5cb95,0xc7b58d],rochoso:[0x686c68,0x777b70,0x8d8d79,0xb3a68a,0xd5c7a6,0xa6a49a],verde:[0x365e3e,0x46754b,0x679550,0x9da66b,0xd9c491,0xbdb091],arenoso:[0xa39865,0xc4b47d,0xd6c28c,0xe0cc9d,0xf0dfb4,0xc9b995]}[islandBiome(spec)];
+  if(spec.size==='grande'){
+    palette[0]=0xa39b85;palette[1]=0x77776c;
+    if(islandBiome(spec)==='arenoso')palette[1]=0xab7753;
+  }
   const color=new THREE.Color(palette[0]);colors.push(color.r,color.g,color.b);
   const phase=(spec.seed%360)*Math.PI/180;
   const wetSand=new THREE.Color(0x778e82);
@@ -55,7 +59,7 @@ export function palmCrown(count=6):THREE.BufferGeometry {
     const pos:number[]=[],uv:number[]=[],idx:number[]=[];
     // Cinco estações da nervura, com pontas caídas e bordas dobradas.
     const sections=[[0,0,.018],[.34,.22,.20],[.75,.28,.30],[1.18,.02,.22],[1.65,-.48,.012]];
-    const lengthScale=1+.07*Math.sin(i*2.4);
+    const lengthScale=1.08+.14*Math.sin(i*2.4);
     for(let j=0;j<sections.length;j++){
       const [x,y,w]=sections[j];
       const u=j/(sections.length-1);
@@ -70,7 +74,7 @@ export function palmCrown(count=6):THREE.BufferGeometry {
     g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
     g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
     g.setIndex(idx);g.computeVertexNormals();
-    leaves.push(g.rotateY(i*Math.PI*2/count+.13*Math.sin(i*3.1)));
+    leaves.push(g.rotateZ(.22*Math.cos(i*3.1)).rotateY(i*Math.PI*2/count+.13*Math.sin(i*3.1)));
   }
   return combine(leaves);
 }
@@ -98,6 +102,57 @@ export function islandDecor(spec:IslandSpec,count:number,kind:'palm'|'rock'):Isl
 }
 
 /** Ruína baixa de pedra, agrupada numa única malha; não é um edifício acessível. */
+// Cores por vértice preservam uma chamada instanciada por tipo.
+function tint(geometry:THREE.BufferGeometry,hex:number){
+  const p=geometry.getAttribute('position'),c=new THREE.Color(hex);
+  const rgb=new Float32Array(p.count*3);
+  for(let i=0;i<p.count;i++)c.toArray(rgb,i*3);
+  geometry.setAttribute('color',new THREE.BufferAttribute(rgb,3));return geometry;
+}
+export function salvageCrate(){
+  const parts=[tint(new THREE.BoxGeometry(.94,.53,.65).translate(0,-.05,0),0x86502c),
+    tint(new THREE.BoxGeometry(1,.11,.70).translate(0,.255,0),0xd69d61)];
+  for(const x of [-.33,.33]){
+    parts.push(tint(new THREE.BoxGeometry(.069,.66,.715).translate(x,0,0),0x354650));
+  }
+  for(const side of [-1,1]){
+    parts.push(tint(new THREE.BoxGeometry(.21,.17,.04).translate(0,.14,.35*side),0xe5af4b));
+    parts.push(tint(new THREE.BoxGeometry(.94,.025,.02).translate(0,-.11,.33*side),0x472e22));
+  }
+  return combine(parts);
+}
+export function coastalBush(){
+  const parts=[tint(new THREE.IcosahedronGeometry(.6,0),0x468050)];
+  for(const side of [-1,1]){
+    parts.push(tint(new THREE.IcosahedronGeometry(.4,0).translate(side*.38,-.09,.06),0x649d4b));
+    for(const z of [-.36,.36])parts.push(tint(new THREE.OctahedronGeometry(.12).translate(side*.28,.31,z),0xffcb48));
+  }
+  return combine(parts);
+}
+export function islandTrunk(){
+  const parts=[tint(new THREE.CylinderGeometry(.085,.18,2.8,6),0x936138)];
+  for(let i=0;i<7;i++){
+    const r=.181-i*.013;
+    parts.push(tint(new THREE.CylinderGeometry(r+.012,r,.063,6).translate(0,i*.36-1.16,0),0x62442c));
+  }
+  return combine(parts);
+}
+export function grottoGeometry(){
+  const stones:THREE.BufferGeometry[]=[];
+  for(const side of [-1,1]){
+    for(let j=-1;j<=1;j++){
+      stones.push(coastalRock().scale(1.6,4.3,2.25).rotateY(j*.14).translate(j*1.68,.54,side*2.05));
+    }
+  }
+  for(let j=-1;j<=1;j++){
+    stones.push(coastalRock().scale(2.45,1.38,4.75).rotateX(.08*j).translate(1.45*j,3.35+.1*j,0));
+  }
+  return combine(stones);
+}
+export function grottoWall(spec:IslandSpec,x:number,z:number){
+  return spec.size==='grande' && Math.abs(x-spec.x)<2.95 && Math.abs(Math.abs(z-spec.z)-2.05)<1.14;
+}
+
 export function ruinGeometry():THREE.BufferGeometry{
   const pieces:THREE.BufferGeometry[]=[];
   for(const x of [-1.25,1.25])for(let i=0;i<3;i++){

@@ -63,10 +63,13 @@ export class OceanRenderer {
   private readonly field: THREE.DataTexture;
   private readonly ownsField: boolean;
   private readonly drift={value:new THREE.Vector2()};
+  private readonly coast={value:new THREE.Vector3()};
+  private readonly solar={value:new THREE.Vector3()};
   private readonly bank={value:new THREE.Vector3()};
   private readonly sky={value:new THREE.Color(0x91c9e5)};
 
-  constructor(lowQuality = false, field?: THREE.DataTexture) {
+  constructor(private readonly lowQuality = false, field?: THREE.DataTexture) {
+
     this.field=field??marineNoise();
     this.ownsField=!field;
     const segments = oceanSegments(lowQuality);
@@ -92,6 +95,8 @@ export class OceanRenderer {
       shader.uniforms.uField={value:this.field};
       shader.uniforms.uDrift=this.drift;
       shader.uniforms.uBank=this.bank;
+      shader.uniforms.uCoast=this.coast;
+      shader.uniforms.uSolar=this.solar;
       shader.uniforms.uSky=this.sky;
       shader.uniforms.uSeaPhase = this.phase;
       shader.uniforms.uRipplePhase=this.ripplePhase;
@@ -108,7 +113,7 @@ export class OceanRenderer {
         .replace('#include <common>', `#include <common>
           uniform sampler2D uField;
           uniform vec2 uDrift;
-          uniform vec3 uBank, uSky;
+          uniform vec3 uBank, uSky, uCoast, uSolar;
           uniform vec2 uRipplePhase;
           uniform float uSeaStorm;
           varying vec3 vSeaPosition;`)
@@ -125,14 +130,27 @@ export class OceanRenderer {
           vec4 chop=texture2D(uField,vec2(st.y,-st.x)*3.+uRipplePhase*.15915494);
           slope+=vec2(-chop.b+.5,chop.g-.5)*.5;
           lace=waves.r*.62+chop.r*.38;`}
-          float shore=length(vSeaPosition.xz-uBank.xy)-uBank.z;
+          vec2 bankDelta=vSeaPosition.xz-uBank.xy;
+          float rim=uBank.z;
+          ${lowQuality?'':`
+          if(uCoast.x>0. && dot(bankDelta,bankDelta)<3600.){
+            float a=atan(bankDelta.y,bankDelta.x+.00001);
+            float f=.9+.067*sin(a*uCoast.x+uCoast.y)+.033*cos(a*3.-uCoast.y);
+            rim*=1.+(f-1.)*.876+.01116*cos(a+uCoast.z);
+          }`}
+          float shore=length(bankDelta)-rim;
+          float wash=shore+vSeaPosition.y*1.4+(.5-lace)*1.8;
           float shoal=(1.-smoothstep(-1.,9.,shore+lace*2.));
-          float breaker=(1.-smoothstep(.1,2.6,abs(shore+.6+(lace-.5)*5.)));
-          vec3 deep=mix(vec3(.004,.062,.145),vec3(.012,.31,.36),smoothstep(.07,.96,crest));
-          vec3 seaColor=mix(deep,vec3(.036,.59,.51),shoal*.86);
+          float breaker=(1.-smoothstep(.12,2.35,abs(wash)));
+          vec3 deep=mix(vec3(.003,.048,.114),vec3(.008,.265,.32),smoothstep(.07,.96,crest));
+          vec3 seaColor=mix(deep,vec3(.045,.64,.51),shoal*.91);
           seaColor*=.84+lace*.3;
           float foam=smoothstep(.79-uSeaStorm*.1,.99,crest)*smoothstep(.52,.7,lace);
-          foam=max(foam,breaker*smoothstep(.43,.65,lace));
+          foam=max(foam,breaker*smoothstep(.37,.62,lace));
+          ${lowQuality?'':`
+          float backwash=abs(wash-2.3-(waves.g-.5)*4.);
+          foam=max(foam,.48*(1.-smoothstep(.04,.64,backwash))*smoothstep(.38,.7,lace));
+          seaColor+=vec3(.03,.075,.055)*shoal*smoothstep(.62,.79,lace);`}
           seaColor=mix(seaColor,vec3(.8,.98,.96),foam*.91);
           diffuseColor.rgb *= gl_FrontFacing?seaColor:vec3(.06,.31,.37);`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
@@ -144,6 +162,10 @@ export class OceanRenderer {
           if(gl_FrontFacing){
             vec3 reflection=uSky*vec3(.58,.83,1.);
             outgoingLight=mix(outgoingLight,reflection,(.036+.59*fresnel)*(1.-foam));
+            ${lowQuality?'':`
+            vec3 sunDir=mat3(viewMatrix)*uSolar;
+            float shine=max(0.,dot(reflect(-normalize(vViewPosition),normal),sunDir));
+            outgoingLight+=vec3(1.,.82,.51)*pow(shine,86.)*(1.-uSeaStorm)*(.24+lace)*detailFade;`}
             outgoingLight=mix(outgoingLight,uSky,haze);
           }else{
             outgoingLight+=uSky*vec3(.3,.77,.84)*(.76-fresnel*.6)*(.7+lace*.6);
@@ -160,7 +182,7 @@ export class OceanRenderer {
     if (this.geometry.boundingSphere) this.geometry.boundingSphere.radius += 2;
   }
 
-  update(centerX: number, centerZ: number, timeSec: number, stormFactor: number, horizon?: THREE.Color, island?: IslandSpec|null): void {
+  update(centerX: number, centerZ: number, timeSec: number, stormFactor: number, horizon?: THREE.Color, island?: IslandSpec|null,sun?:THREE.DirectionalLight): void {
     const x = Math.round(centerX / this.gridSnap) * this.gridSnap;
     const z = Math.round(centerZ / this.gridSnap) * this.gridSnap;
     this.mesh.position.set(x, 0, z);
@@ -171,9 +193,11 @@ export class OceanRenderer {
     this.storm.value = stormFactor;
     this.drift.value.set((x/9+timeSec*.027)%1,(z/9-timeSec*.019)%1);
     if(horizon)this.sky.value.copy(horizon);
+    if(sun)this.solar.value.subVectors(sun.position,sun.target.position).normalize().multiplyScalar(Math.min(1,sun.intensity));
+    this.coast.value.set(island?.size?2+island.seed%4:0,((island?.seed??0)%360)*Math.PI/180,(island?.seed??0)%17);
     // Fade to open ocean when the nearest island is outside the visible bank.
     if(island && Math.hypot(island.x-x,island.z-z)<140){
-      this.bank.value.set(island.x-x,island.z-z,island.radius*(island.id==='island:0:-1'?.88:.84));
+      this.bank.value.set(island.x-x,island.z-z,island.radius*(island.size?(this.lowQuality?.80:.876):island.id==='island:0:-1'?.88:.84));
     }else this.bank.value.set(0,0,-100);
   }
 

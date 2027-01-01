@@ -132,7 +132,7 @@ function enhance(body){
  if(tab==='diario'){const stats=body.firstElementChild;if(stats&&!stats.classList.contains('recipe-row'))stats.classList.add('mare-quest-stats');}
  const f=document.createElement('div');f.className='mare-filter';
  const search=document.createElement('input');search.type='search';search.placeholder=tab==='diario'?'Buscar missão...':'Buscar receita ou material...';search.setAttribute('aria-label',search.placeholder);search.value=state[tab].q;f.append(search);
- const opts=tab==='diario'?[['all','Todas'],['ativa','Ativas'],['concluida','Concluídas'],['bloqueada','Bloqueadas']]:[['all','Todas'],['ready','Disponíveis'],['blocked','Indisponíveis']];
+ const opts=tab==='diario'?[['all','Todas'],['main','Principais'],['side','Secundárias'],['ativa','Ativas'],['concluida','Concluídas'],['bloqueada','Bloqueadas']]:[['all','Todas'],['ready','Disponíveis'],['blocked','Indisponíveis']];
  const controls=[];
  for(const [key,label] of opts){const b=document.createElement('button');b.type='button';b.textContent=label;b.setAttribute('aria-pressed',String(state[tab].filter===key));b.addEventListener('click',()=>{state[tab].filter=key;apply();});controls.push([key,b]);f.append(b);}
  const count=document.createElement('div');count.className='mare-count';count.setAttribute('aria-live','polite');
@@ -144,7 +144,7 @@ function enhance(body){
    return {row,kind,text:normalize(row.textContent||'')};
  });
  rows[0].before(f,count);target.append(empty);
- function apply(){const q=normalize(state[tab].q),filter=state[tab].filter;let n=0;for(const e of entries){const show=(!q||e.text.includes(q))&&(filter==='all'||e.kind===filter);e.row.classList.toggle('mare-filtered',!show);if(show)n++;}
+ function apply(){const q=normalize(state[tab].q),filter=state[tab].filter;let n=0;for(const e of entries){const show=(!q||e.text.includes(q))&&(filter==='all'||e.kind===filter||e.row.dataset.route===filter);e.row.classList.toggle('mare-filtered',!show);if(show)n++;}
  for(const [k,b] of controls)b.setAttribute('aria-pressed',String(k===filter));
  count.textContent=n+' de '+entries.length+(tab==='diario'?' missões':' receitas');empty.hidden=n!==0;}
  search.addEventListener('input',()=>{state[tab].q=search.value;apply();});apply();

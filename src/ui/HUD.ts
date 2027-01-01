@@ -34,7 +34,9 @@ export class HUD {
   private performanceVisible=false;
   setTitleScreen(active:boolean){this.root.inert=active;}
   isPerformanceVisible(){return this.performanceVisible;}
-  togglePerformance(){this.performanceVisible=!this.performanceVisible;this.performanceEl.classList.toggle('hidden',!this.performanceVisible);}
+  onPerformanceChange?:(visible:boolean)=>void;
+  get touchActive(){return !this.touchEl.classList.contains('hidden');}
+  togglePerformance(){this.performanceVisible=!this.performanceVisible;this.onPerformanceChange?.(this.performanceVisible);this.performanceEl.classList.toggle('hidden',!this.performanceVisible);}
   updatePerformance(lines:string[]){const content=lines.join('\n');if(this.performanceEl.textContent!==content)this.performanceEl.textContent=content;}
   isMinimapVisible(){return this.mapVisible;}
   toggleMinimap(){this.mapVisible=!this.mapVisible;this.minimapEl.classList.toggle('hidden',!this.mapVisible);}
@@ -59,7 +61,7 @@ export class HUD {
   onOpenMenu?: () => void;
   onNavigation?: (action:'row'|'ancora'|'vela'|'motor'|'farol_nav')=>void;
   setNavigationState(row:boolean,anchor:boolean,sail:boolean,motor=false,lamp=false){for(const [key,active] of [['row',row],['ancora',anchor],['vela',sail],['motor',motor],['farol_nav',lamp]] as const){const b=this.root.querySelector('[data-nav="'+key+'"]');b?.classList.toggle('nav-active',active);b?.setAttribute('aria-pressed',String(active));}}
-  onTouchAction?: (action: 'use' | 'interact' | 'jump' | 'build') => void;
+  onTouchAction?: (action: 'use' | 'interact' | 'jump' | 'build' | 'rotate' | 'cancel') => void;
   onTouchMove?: (x: number, y: number) => void;
 
   constructor(container: HTMLElement) {
@@ -106,6 +108,8 @@ export class HUD {
       <div class="touch-controls hidden" id="hud-touch">
         <div class="touch-pad" id="touch-pad"><div class="touch-knob" id="touch-knob"></div></div>
         <div class="touch-actions">
+          <button class="touch-btn build-extra" data-touch="rotate">Girar</button>
+          <button class="touch-btn build-extra" data-touch="cancel">Sair</button>
           <button class="touch-btn" data-touch="use">${gameIcon('use','action')}<span>Usar</span></button>
           <button class="touch-btn" data-touch="interact">${gameIcon('acao','action')}<span>Ação</span></button>
           <button class="touch-btn" data-touch="jump">${gameIcon('pular','action')}<span>Pular</span></button>
@@ -137,20 +141,21 @@ export class HUD {
       if (btn.getAttribute('data-menu')) this.onOpenMenu?.();
     });
 
+    for(const b of this.root.querySelectorAll<HTMLButtonElement>('#hud-quick-btns button'))b.setAttribute('aria-label',b.title);
     this.setupTouchControls();
   }
 
   private setupTouchControls(): void {
     this.touchEl.querySelectorAll('[data-touch]').forEach((el) => {
       el.addEventListener('click', () => {
-        const action = el.getAttribute('data-touch') as 'use' | 'interact' | 'jump' | 'build';
+        const action = el.getAttribute('data-touch') as 'use' | 'interact' | 'jump' | 'build' | 'rotate' | 'cancel';
         this.onTouchAction?.(action);
       });
     });
 
     const pad = this.root.querySelector('#touch-pad') as HTMLElement;
     const knob = this.root.querySelector('#touch-knob') as HTMLElement;
-    let tracking = false;
+    let tracking:number|null=null;
 
     const handleMove = (clientX: number, clientY: number) => {
       const rect = pad.getBoundingClientRect();
@@ -169,20 +174,23 @@ export class HUD {
     };
 
     pad.addEventListener('pointerdown', (e) => {
-      tracking = true;
+      if(tracking!==null)return;
+      tracking=e.pointerId;
       pad.setPointerCapture(e.pointerId);
       handleMove(e.clientX, e.clientY);
     });
     pad.addEventListener('pointermove', (e) => {
-      if (tracking) handleMove(e.clientX, e.clientY);
+      if (tracking===e.pointerId) handleMove(e.clientX, e.clientY);
     });
-    const reset = () => {
-      tracking = false;
+    const reset = (e:PointerEvent) => {
+      if(tracking!==e.pointerId)return;
+      tracking=null;
       knob.style.transform = 'translate(0px, 0px)';
       this.onTouchMove?.(0, 0);
     };
     pad.addEventListener('pointerup', reset);
     pad.addEventListener('pointercancel', reset);
+    pad.addEventListener('lostpointercapture',reset);
   }
 
   setTouchVisible(show: boolean): void {
@@ -275,6 +283,7 @@ export class HUD {
     if (active) {
       questHtml += `<div class="quest-title">${active.def.id}: ${active.def.title}</div>`;
       questHtml += active.def.objectives
+        .filter(obj=>(active.state.progress[obj.id]??0)<obj.count).slice(0,1)
         .map((obj) => {
           const cur = active.state.progress[obj.id] ?? 0;
           const done = cur >= obj.count;
@@ -282,14 +291,15 @@ export class HUD {
         })
         .join('');
     } else {
-      questHtml = `<div class="quest-title">Capítulo 1 concluído!</div>
+      questHtml = `<div class="quest-title">Campanha concluída!</div>
         <div class="quest-obj">Explore o Mar dos Destroços ou complete secundárias no Diário [J].</div>`;
     }
     if (snap.sharkWarning) {
       questHtml += `<div style="margin-top:6px;color:#f87171;font-weight:700;">${gameIcon('tubarao')} ${snap.sharkWarning}</div>`;
     }
+    this.touchEl.classList.toggle('is-building',Boolean(snap.buildModeLabel));
     if (snap.buildModeLabel) {
-      questHtml += `<div style="margin-top:6px;color:#34d399;font-weight:600;">${gameIcon('construcao')} Construindo: ${snap.buildModeLabel} ([R] Girar · [Click] Colocar · [B/Esc] Sair)</div>`;
+      questHtml += `<div style="margin-top:6px;color:#34d399;font-weight:600;">${gameIcon('construcao')} Construindo: ${snap.buildModeLabel} ${this.touchActive?'· Usar para colocar':'· R para girar · Esc para sair'}</div>`;
     }
     this.updateMarkup(this.questEl,questHtml);
 

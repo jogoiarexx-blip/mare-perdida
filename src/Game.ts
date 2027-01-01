@@ -130,6 +130,7 @@ export class Game {
   private options: GameOptions;
   private worldId = `world_${Date.now()}`;
   private seed = 2089;
+  private archipelago=false;
   private epoch = 1;
   private autosaveTimer = 0;
   private saveStatus = 'Salvo';
@@ -197,7 +198,7 @@ export class Game {
       throw new Error('WebGL indisponível');
     }
     this.resolution = new AdaptiveResolution(this.options.quality==='baixo',this.isMobileDevice(),window.devicePixelRatio||1);
-    this.renderer.setPixelRatio(this.resolution.scale);
+    this.renderer.setPixelRatio(this.resolution.scale*this.options.resolutionScale);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -213,7 +214,7 @@ export class Game {
 
     const low = this.options.quality === 'baixo';
     this.activeQuality=this.options.quality;
-    this.ocean = new OceanRenderer(low,this.skyDome.noise);
+    this.ocean = new OceanRenderer(!this.options.waterDetail,this.skyDome.noise);
     this.scene.add(this.ocean.mesh,this.skyDome.mesh);
     this.ambient = new MarineAmbient(this.scene, false);
     this.waterFx = new WaterEffects(this.scene);
@@ -259,6 +260,15 @@ export class Game {
       }
     });
 
+    this.bindQuestEvents();
+  }
+
+  private resetQuestEngine(){
+    this.quests.dispose();
+    this.quests = new QuestEngine(this.bus, undefined, this.archipelago);
+    this.bindQuestEvents();
+  }
+  private bindQuestEvents(){
     this.quests.onReward((q) => {
       for (const item of q.rewards.items ?? []) {
         const res = this.inventory.addItem(item.itemId, item.count);
@@ -287,6 +297,7 @@ export class Game {
       }
       return {
         inventoryCounts,
+        repelled:this.sharkRepelledCount>0,
         foundationCount: this.raftGrid.foundations.size,
         placedModuleKinds,
       };
@@ -303,14 +314,17 @@ export class Game {
     this.hud.onOpenPanel = (tab) => this.openPanel(tab);
     this.hud.onOpenMenu = () => this.openPauseMenu();
     this.hud.onNavigation=(action)=>{if(!this.started||this.modals.isOpen())return;if(this.peerSession&&!this.peerSession.host&&action!=='ancora')return;if(this.peerSession&&!['row','ancora','vela','farol_nav'].includes(action))return;if(action==='row')this.toggleRowing();else if(action==='motor')this.toggleMotor();else if(action==='farol_nav')this.toggleEquipment('farol_nav');else this.toggleNavModule(action);};
+    this.hud.onPerformanceChange=visible=>{this.options.showFps=visible;this.store.saveOptions(this.options);};
     this.hud.onTouchMove = (x, y) => {
       this.touchMoveX = x;
       this.touchMoveY = y;
     };
     this.hud.onTouchAction = (action) => {
       if (!this.started || this.modals.isOpen()) return;
+      if(action==='rotate'&&this.buildRecipe){this.buildRotation=(this.buildRotation+1)%4;this.updateBuildGhost();return;}
+      if(action==='cancel'){this.exitBuildMode();return;}
       if (action === 'jump') this.touchJumpQueued = true;
-      else if (action === 'interact') this.handleInteract();
+      else if (action === 'interact') {if(!this.hud.advanceDialogue())this.handleInteract();}
       else if (action === 'use') this.handlePrimaryUse();
       else if (action === 'build') this.openPanel('construcao');
     };
@@ -422,6 +436,7 @@ export class Game {
     // Arrastar toque/mouse para olhar quando PointerLock não está ativo (mobile / fallback)
     this.canvas.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'touch' || document.pointerLockElement !== this.canvas) {
+        this.canvas.setPointerCapture(e.pointerId);
         this.lastDragLook = { x: e.clientX, y: e.clientY };
       }
     });
@@ -432,6 +447,7 @@ export class Game {
       this.pitchDeltaAccum += (e.clientY - this.lastDragLook.y) * sens;
       this.lastDragLook = { x: e.clientX, y: e.clientY };
     });
+    this.canvas.addEventListener('lostpointercapture',()=>{this.lastDragLook=null;});
     this.canvas.addEventListener('pointerup', () => {
       this.lastDragLook = null;
     });
@@ -537,8 +553,9 @@ export class Game {
     this.waterFx.reset();
     this.renderOrigin.reset();this.renderer.shadowMap.needsUpdate=true;
     this.seed = sharedSeed ?? Math.floor(Math.random() * 900000) + 100000;
-    this.chunks.reset(this.seed);this.landmarks.reset(this.seed);this.greenCampaign.reset(this.seed);
-    this.fauna.reset();this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo');
+    this.archipelago=true;
+    this.chunks.reset(this.seed,this.options.quality==='baixo',[],this.archipelago);this.landmarks.reset(this.seed,this.archipelago);this.greenCampaign.reset(this.seed);
+    this.fauna.reset();this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo',[],this.archipelago);
     this.discovery.reset();this.discovery.visit(0,0);this.helmKey=null;this.rowing=false;this.binocular=false;this.radarTimer=0;this.radarTarget=null;
     this.chunks.update(0,0,9);
     this.epoch = 1;
@@ -562,9 +579,7 @@ export class Game {
     this.buoyInspected = false;
     this.sharkRepelledCount = 0;
 
-    this.quests.dispose();
-    this.quests = new QuestEngine(this.bus);
-    this.bindGameEvents();
+    this.resetQuestEngine();
     this.quests.syncFoundationCount(this.raftGrid.foundations.size);
 
     this.player.moveToRaftSafe(this.raftRenderer, this.raftGrid);
@@ -576,6 +591,7 @@ export class Game {
     this.renderOrigin.reset();this.renderer.shadowMap.needsUpdate=true;
     this.worldId = data.worldId;
     this.seed = data.seed;
+    this.archipelago=data.islandVersion===2;
     this.epoch = data.epoch;
     this.clock.restore(data.clock);
     this.raftRenderer.x = data.raftTransform.x;
@@ -585,6 +601,7 @@ export class Game {
     this.raftRenderer.syncWithGrid(this.raftGrid);
     this.inventory = Inventory.deserialize(data.inventory);
     this.survival.restore(data.survival);
+    this.resetQuestEngine();
     this.quests.restore(data.quests);this.greenCampaign.reset(this.seed);
     this.wreckLooted = data.worldFlags.wreckLooted;
     this.buoyInspected = data.worldFlags.buoyInspected;
@@ -592,9 +609,9 @@ export class Game {
     this.shark.restore(data.bossState);
     this.waterFx.reset();
     this.player.position.set(data.playerPosition.x, data.playerPosition.y, data.playerPosition.z);
-    this.chunks.reset(this.seed,this.options.quality==='baixo',data.depletedIslandResources??[]);
-    this.landmarks.reset(this.seed);
-    this.fauna.reset(data.animalDeltas??[]);this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo',data.depletedDiveResources??[]);
+    this.chunks.reset(this.seed,this.options.quality==='baixo',data.depletedIslandResources??[],this.archipelago);
+    this.landmarks.reset(this.seed,this.archipelago);
+    this.fauna.reset(data.animalDeltas??[]);this.predators.reset();this.lampEnabled=true;this.dive.reset(this.seed,this.options.quality==='baixo',data.depletedDiveResources??[],this.archipelago);
     this.discovery.reset(data.discoveredChunks??[]);this.discovery.visit(this.player.position.x,this.player.position.z);this.helmKey=null;this.rowing=false;this.binocular=false;this.radarTimer=0;this.radarTarget=null;
     this.chunks.update(this.player.position.x,this.player.position.z,2);
 
@@ -680,6 +697,19 @@ export class Game {
       }
       const explore = peer.takeExploreState();
       if (explore) {
+        // O convite muda a cada conexão. O anfitrião pode ter restaurado outro mundo.
+        const world=explore.world;
+        if(world && (world.seed!==this.seed || (world.islandVersion===2)!==this.archipelago)){
+          this.seed=world.seed;
+          this.archipelago=world.islandVersion===2;
+          const low=this.options.quality==='baixo';
+          this.chunks.reset(this.seed,low,explore.depletedIsland,this.archipelago);
+          this.dive.reset(this.seed,low,explore.depletedDive,this.archipelago);
+          this.landmarks.reset(this.seed,this.archipelago);
+          this.greenCampaign.reset(this.seed);
+          this.radarTarget=null;this.radarTimer=0;
+          this.resetQuestEngine();
+        }
         this.discovery.reset(explore.discoveredChunks);
         this.chunks.applyNetworkDepleted(explore.depletedIsland);
         this.dive.applyNetworkUsed(explore.depletedDive);
@@ -778,8 +808,8 @@ export class Game {
       this.inventory.getItemCount('nadadeiras')>0?1.35:1
     );
     const pfx=this.player.position;
-    const lowFx=this.options.quality==='baixo';
-    this.waterFx.tick(dt,this.clock.elapsedSeconds,this.weather.stormFactor,lowFx,pfx.x,pfx.y,pfx.z,this.player.inWater,this.player.underwater,Math.hypot(this.player.velocity.x,this.player.velocity.z),this.raftRenderer.x,this.raftRenderer.z,raftDeltaX/dt,raftDeltaZ/dt,Math.max(1,Math.sqrt(this.raftGrid.foundations.size)*.52));
+    const lowFx=this.options.quality!=='alto';
+    if(this.options.particles)this.waterFx.tick(dt,this.clock.elapsedSeconds,this.weather.stormFactor,lowFx,pfx.x,pfx.y,pfx.z,this.player.inWater,this.player.underwater,Math.hypot(this.player.velocity.x,this.player.velocity.z),this.raftRenderer.x,this.raftRenderer.z,raftDeltaX/dt,raftDeltaZ/dt,Math.max(1,Math.sqrt(this.raftGrid.foundations.size)*.52));
     this.yawDeltaAccum = 0;
     this.pitchDeltaAccum = 0;
 
@@ -955,7 +985,7 @@ export class Game {
       this.idleElapsed=1;
       this.perf.add(frameDt);
       const ratio=this.resolution.sample(frameDt);
-      if(ratio!==null)this.renderer.setPixelRatio(ratio);
+      if(ratio!==null)this.renderer.setPixelRatio(ratio*this.options.resolutionScale);
     }
     const low=this.options.quality==='baixo';
     if(!idle&&this.shadowElapsed>=(low?.125:.05)){
@@ -992,18 +1022,18 @@ export class Game {
     this.dive.prepareView(view,eye.y<waterLine+.2,this.clock.elapsedSeconds);
     this.sector.prepareView(view,this.options.shadows);
     this.landmarks.prepareView(view,this.options.shadows);
-    this.ambient.update(eye.x,eye.z,eye.y,this.clock.elapsedSeconds,this.weather.stormFactor,low,view);
+    this.ambient.update(eye.x,eye.z,eye.y,this.clock.elapsedSeconds,this.weather.stormFactor,this.options.quality!=='alto',view,this.options.particles);
     this.skyDome.update(eye,this.clock.elapsedSeconds,this.weather.sunLight,horizon,
       this.weather.daylight,this.weather.stormFactor,this.weather.weather==='neblina',submerged);
     this.ocean.update(eye.x,eye.z,this.clock.elapsedSeconds,this.weather.stormFactor,
-      horizon,island);
+      horizon,island,this.weather.sunLight);
     if(submerged){this.scene.fog=this.diveFog;this.scene.background=this.diveSky;}
     try{this.renderOrigin.render(this.scene,this.camera,()=>this.renderer.render(this.scene,this.camera));}finally{this.scene.fog=fog;this.scene.background=sky;}
     if(this.hud.isPerformanceVisible()&&this.perfElapsed>=.5){
       this.perfElapsed=0;
       const s=this.perf.snapshot(),info=this.renderer.info;
       const heap=(performance as Performance&{memory?:{usedJSHeapSize:number}}).memory?.usedJSHeapSize;
-      this.hud.updatePerformance([idle?'Pausado':s.fps+' FPS · p95 '+s.p95ms.toFixed(1)+' ms', 'Draw calls '+info.render.calls+' · '+info.render.triangles.toLocaleString('pt-BR')+' tris', 'Fora da vista '+view.outside+' · pequenos '+view.small+' · sombras '+view.shadowSkips, 'Oclusão '+view.occluded+' · Hi-Z '+view.depthSkips+' · portais '+view.portalSkips, 'Geometrias '+info.memory.geometries+' · texturas '+info.memory.textures, 'Chunks '+this.chunks.loadedCount+' · fila '+this.chunks.pendingCount+' · ilhas visíveis '+this.chunks.visibleIslandCount, 'Worker '+(this.chunks.workerActive?'ativo':'local')+' · DPR '+this.resolution.scale.toFixed(2), 'Origem '+this.renderOrigin.x+','+this.renderOrigin.z+' · '+this.renderOrigin.shifts+' ajustes', 'Fauna ativa '+this.fauna.activeCount+' · predadores '+this.predators.activeCount+' · tiles '+this.dive.loadedCount, 'Quadros >33 ms: '+s.longFrames+(heap!==undefined?' · Heap JS '+Math.round(heap/1048576)+' MB':'')]);
+      this.hud.updatePerformance([idle?'Pausado':s.fps+' FPS · p95 '+s.p95ms.toFixed(1)+' ms', 'Draw calls '+info.render.calls+' · '+info.render.triangles.toLocaleString('pt-BR')+' tris', 'Fora da vista '+view.outside+' · pequenos '+view.small+' · sombras '+view.shadowSkips, 'Oclusão '+view.occluded+' · Hi-Z '+view.depthSkips+' · portais '+view.portalSkips, 'Geometrias '+info.memory.geometries+' · texturas '+info.memory.textures, 'Chunks '+this.chunks.loadedCount+' · fila '+this.chunks.pendingCount+' · ilhas visíveis '+this.chunks.visibleIslandCount, 'Worker '+(this.chunks.workerActive?'ativo':'local')+' · DPR '+this.renderer.getPixelRatio().toFixed(2), 'Origem '+this.renderOrigin.x+','+this.renderOrigin.z+' · '+this.renderOrigin.shifts+' ajustes', 'Fauna ativa '+this.fauna.activeCount+' · predadores '+this.predators.activeCount+' · tiles '+this.dive.loadedCount, 'Quadros >33 ms: '+s.longFrames+(heap!==undefined?' · Heap JS '+Math.round(heap/1048576)+' MB':'')]);
     }
 
     if (this.started && this.hudElapsed >= (this.buildRecipe ? .08 : .10)) {
@@ -1324,7 +1354,7 @@ export class Game {
       this.dive.serialize(),
       lootedPois,
       [...this.mapMarkers.values()],
-      this.quests.serialize()
+      this.quests.serialize(),{seed:this.seed,islandVersion:this.archipelago?2:1}
     );
   }
 
@@ -1969,11 +1999,11 @@ export class Game {
         if (!res.ok) this.hud.pushToast(res.reason ?? 'Falha ao organizar baú.', 'warn');
         this.modals.refreshIfOpen(this.buildPanelContext());
       },
-      onSelectBuild: (kind: StructureKind, recipe: RecipeDef) => {
+      onSelectBuild: (_kind: StructureKind, recipe: RecipeDef) => {
         this.buildRecipe = recipe;
         this.buildRotation = 0;
         this.resumeAfterMenu();
-        this.hud.pushToast(`Modo construção: ${kind}. Aponte para a jangada e clique para montar.`, 'info');
+        this.hud.pushToast('Construção · '+recipe.name+' · '+(this.hud.touchActive?'Toque em Usar para montar':'Clique para montar'), 'info');
       },
       onUseInventorySlot: (idx) => {
         if(this.peerSession){this.hud.pushToast('Consumo será ativado com sobrevivência cooperativa.','info');return;}
@@ -2085,21 +2115,31 @@ export class Game {
   }
 
   private applyOptions(opts: GameOptions): void {
+    const changeWater=this.options.waterDetail!==opts.waterDetail;
     this.options = opts;
+    if(changeWater){
+      this.scene.remove(this.ocean.mesh);this.ocean.dispose();
+      this.ocean=new OceanRenderer(!opts.waterDetail,this.skyDome.noise);this.scene.add(this.ocean.mesh);
+    }
+    this.chunks.viewDistance=opts.viewDistance;
+    this.chunks.canopyDistance=opts.canopyDistance;
+    if(this.hud.isPerformanceVisible()!==opts.showFps)this.hud.togglePerformance();
+    if(!opts.particles)this.waterFx.reset();
     this.store.saveOptions(opts);
     if(this.activeQuality!==opts.quality){
       const low=opts.quality==='baixo';
       this.chunks.setQuality(low);this.dive.setQuality(low);
       this.chunks.update(this.player.position.x,this.player.position.z,2);
-      this.scene.remove(this.ocean.mesh);this.ocean.dispose();
-      this.ocean=new OceanRenderer(low,this.skyDome.noise);this.scene.add(this.ocean.mesh);
+
       this.resolution=new AdaptiveResolution(low,this.isMobileDevice(),window.devicePixelRatio||1);
-      this.renderer.setPixelRatio(this.resolution.scale);
+      this.renderer.setPixelRatio(this.resolution.scale*this.options.resolutionScale);
       this.weather.sunLight.shadow.map?.dispose();this.weather.sunLight.shadow.map=null;
       this.weather.sunLight.shadow.mapSize.set(low?512:1024,low?512:1024);
       this.renderer.shadowMap.needsUpdate=true;
       this.activeQuality=opts.quality;
     }
+    const pixelRatio=this.resolution.scale*opts.resolutionScale;
+    if(pixelRatio!==this.renderer.getPixelRatio())this.renderer.setPixelRatio(pixelRatio);
     document.documentElement.style.setProperty('--hud-scale', String(opts.hudScale));
     document.body.classList.toggle('high-contrast', opts.highContrast);
     this.camera.fov = opts.fov;
@@ -2137,6 +2177,7 @@ export class Game {
       mode: this.peerSession ? 'coop' : 'solo',
       worldId: this.worldId,
       seed: this.seed,
+      islandVersion:this.archipelago?2:1,
       epoch: this.epoch,
       savedAtIso: new Date().toISOString(),
       clock: this.clock.serialize(),
@@ -2386,11 +2427,11 @@ export class Game {
     }
 
     const radar=this.isOnDeck()&&[...this.raftGrid.modules.values()].some(m=>m.kind==='radar'&&m.active);
-    if(radar&&this.clock.elapsedSeconds>=this.radarTimer){this.radarTarget=radarIsland(this.seed,this.player.position.x,this.player.position.z);this.radarTimer=this.clock.elapsedSeconds+1;}
+    if(radar&&this.clock.elapsedSeconds>=this.radarTimer){this.radarTarget=radarIsland(this.seed,this.player.position.x,this.player.position.z,320,this.archipelago);this.radarTimer=this.clock.elapsedSeconds+1;}
     const island=(radar?this.radarTarget:null)??this.chunks.nearestIsland(this.player.position.x,this.player.position.z);
     if(island){
       const distance=Math.max(0,Math.round(Math.hypot(island.x-this.player.position.x,island.z-this.player.position.z)-island.radius));
-      if(distance<100)compassText+=' · '+biomeLabel(island)+' '+distance+' m';
+      if(distance<130||radar)compassText+=' · '+biomeLabel(island)+(distance?' '+distance+' m '+cardinal(bearing(island.x-this.player.position.x,island.z-this.player.position.z)):'');
     }
     const green=this.greenCampaign.target(this.greenTarget());
     if(green)compassText+=' · '+green.label+' '+Math.round(Math.hypot(green.x-this.player.position.x,green.z-this.player.position.z))+' m '+cardinal(bearing(green.x-this.player.position.x,green.z-this.player.position.z));
@@ -2406,7 +2447,7 @@ export class Game {
     this.hud.setNavigationState(this.rowing,this.raftGrid.isAnchorDropped(),this.raftGrid.hasActiveSail(),engine?.kind==='motor',[...this.raftGrid.modules.values()].some(m=>m.kind==='farol_nav'&&m.active));
     const hd=headingDegrees(this.raftRenderer.heading);
     compassText+=' · Proa '+cardinal(hd)+' '+Math.round(hd)+'°';
-    if(island){const b=bearing(island.x-this.player.position.x,island.z-this.player.position.z);compassText+=' · Ilha a '+cardinal(b);}
+
     let peerCompass = this.peerSession ? this.peerSession.status : compassText;
     if (this.peerSession?.remotePose) {
       const rp = this.peerSession.remotePose;
@@ -2423,7 +2464,7 @@ export class Game {
       dayCount: this.clock.dayCount,
       weather: this.weather.weather,
       compassText: peerCompass,
-      minimap:this.hud.isMinimapVisible()?minimapSvg(this.seed,this.discovery,this.player.position.x,this.player.position.z,this.raftRenderer.x,this.raftRenderer.z,this.player.yaw,radar,this.peerSession?.remotePose??null,[...this.mapMarkers.values()]):'',
+      minimap:this.hud.isMinimapVisible()?minimapSvg(this.seed,this.discovery,this.player.position.x,this.player.position.z,this.raftRenderer.x,this.raftRenderer.z,this.player.yaw,radar,this.peerSession?.remotePose??null,[...this.mapMarkers.values()],this.archipelago):'',
       promptText: prompt,
       buildModeLabel: this.buildRecipe ? this.buildRecipe.name : null,
       saveStatus: this.saveStatus,
@@ -2462,7 +2503,7 @@ export class Game {
       if (f.reinforced) return 'Borda já reforçada — ' + Math.ceil(f.hp) + '/' + f.maxHp + ' HP';
       return '[Click / F] Reforçar madeira: ' + Math.ceil(f.hp) + '/' + f.maxHp + ' → 220 HP';
     }
-    if (this.buildRecipe) return '[Click] Colocar peça · [R] Girar · [X] Desmontar';
+    if(this.buildRecipe)return this.hud.touchActive?'Usar para montar · Girar para ajustar':'[F] Colocar peça · [R] Girar · [X] Desmontar';
     if(this.player.inWater){const p=this.player.position,node=this.player.underwater?this.dive.nearest(p.x,p.y,p.z):null;if(node)return '[E/Ação] '+node.label;if(this.player.underwater)return 'Mergulho: olhe e avance · Espaço/Pular sobe';}
 
     for (const poi of this.sector.pois) {
@@ -2503,7 +2544,10 @@ export class Game {
     if (sel?.itemId === 'gancho') return '[Click / F] Lançar gancho';
     if (sel?.itemId === 'lanca') return '[Click / F] Atacar com lança';
     if (sel?.itemId === 'vara_pesca') return '[Click / F] Pescar';
-    if (sel?.itemId === 'martelo_reparo') return '[Click / F] Reparar fundação';
+    if (sel?.itemId === 'martelo_reparo'){
+      const cell=this.findNearestDamagedFoundation(3.2);
+      return cell?'Reparar · '+Math.ceil(cell.hp)+'/'+cell.maxHp+' HP · '+(this.hud.touchActive?'Usar':'F'):'Nenhum dano ao alcance';
+    }
     return '';
   }
 }

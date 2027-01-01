@@ -38,8 +38,8 @@ const LANDMARK_KINDS: MaritimeLandmarkKind[] = [
   'cidade_submersa',
 ];
 
-export function landmarkForSector(seed: number, cx: number, cz: number): MaritimeLandmarkSpec | null {
-  if ((cx === 0 && cz === 0) || islandForChunk(seed, cx, cz) !== null) return null;
+export function landmarkForSector(seed: number, cx: number, cz: number,archipelago=false): MaritimeLandmarkSpec | null {
+  if ((cx === 0 && cz === 0) || islandForChunk(seed, cx, cz,archipelago) !== null) return null;
   const rng = new SeededRng(`${seed}:landmark:v1:${cx}:${cz}`);
   if (rng.next() > 0.34) return null;
   const kind = LANDMARK_KINDS[Math.floor(rng.next() * LANDMARK_KINDS.length)];
@@ -67,6 +67,7 @@ export class MaritimeLandmarkManager {
   private readonly geos = new Map<MaritimeLandmarkKind, THREE.BufferGeometry>();
   private readonly mats = new Map<MaritimeLandmarkKind, THREE.MeshStandardMaterial>();
   private seed: number;
+  private archipelago=false;
   private readonly nearby:MaritimeLandmarkSpec[]=[];
   private cachedX=Infinity;
   private cachedZ=Infinity;
@@ -130,7 +131,8 @@ export class MaritimeLandmarkManager {
     this.mats.set('cidade_submersa', new THREE.MeshStandardMaterial({ color: 0x62736d, roughness: 0.95 }));
   }
 
-  reset(seed: number): void {
+  reset(seed: number,archipelago=false): void {
+    this.archipelago=archipelago;
     this.seed = seed;
     for (const item of this.loaded.values()) {
       this.group.remove(item.mesh);
@@ -156,7 +158,7 @@ export class MaritimeLandmarkManager {
       this.cachedZ=center.cz;
       this.nearby.length=0;
       for(let dz=-2;dz<=2;dz++)for(let dx=-2;dx<=2;dx++){
-        const spec=landmarkForSector(this.seed,center.cx+dx,center.cz+dz);
+        const spec=landmarkForSector(this.seed,center.cx+dx,center.cz+dz,this.archipelago);
         if(spec)this.nearby.push(spec);
       }
     }

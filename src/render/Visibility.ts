@@ -14,7 +14,8 @@ export function behindIsland(eye:THREE.Vector3, point:THREE.Vector3, radius:numb
   if(t<=0 || t>=1)return false;
   const top=eye.y+(point.y-eye.y+radius)*t;
   // Minimum biome heights at r=.30, .55, .72 respectively.
-  const inner=top<land.height*.15 ? .67 : top<land.height*.36 ? .52 : top<land.height*.69 ? .28 : 0;
+  const inner=land.size?(top<land.height*.11?.55:top<land.height*.33?.44:top<land.height*.68?.24:0):
+    top<land.height*.15 ? .67 : top<land.height*.36 ? .52 : top<land.height*.69 ? .28 : 0;
   const margin=land.radius*inner-t*radius;
   return margin>0 && (dx-t*x)**2+(dz-t*z)**2<margin*margin;
 }
@@ -61,9 +62,9 @@ export class Visibility {
     const distance=Math.hypot(dx,dz);
     if(distance<=land.radius || this.eye.y<0 || distance>land.radius*4)return;
     // An inscribed section, entirely below the lowest biome profile.
-    const scale=.52*land.radius/distance;
+    const scale=(land.size?.44:.52)*land.radius/distance;
     const x=dz*scale,z=-dx*scale;
-    this.depth.wall(land.x-x,land.z-z,land.x+x,land.z+z,-1.3,land.height*.35);
+    this.depth.wall(land.x-x,land.z-z,land.x+x,land.z+z,-1.3,land.height*(land.size?.32:.35));
   }
 
   // Use a swept sphere for the caster and the part of its shadow that

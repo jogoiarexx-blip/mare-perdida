@@ -75,8 +75,8 @@ const num = (x: unknown, min: number, max: number): x is number =>
 const idOk = (x: unknown): x is string => typeof x === 'string' && /^[a-zA-Z0-9_:-]{1,64}$/.test(x);
 
 const SHARK_STATES = new Set<SharkState>(['PATROL', 'TELEGRAPH', 'BITING', 'DISTRACTED', 'REPELLED']);
-const ANIMAL_KINDS = new Set<AnimalKind>(['caranguejo', 'javali']);
-const ANIMAL_STATES = new Set<AnimalState>(['patrulha', 'persegue', 'prepara', 'recupera', 'retorna', 'morto']);
+const ANIMAL_KINDS = new Set<AnimalKind>(['caranguejo', 'javali','tartaruga']);
+const ANIMAL_STATES = new Set<AnimalState>(['patrulha','foge', 'persegue', 'prepara', 'recupera', 'retorna', 'morto']);
 const PRED_KINDS = new Set<PredatorKind>(['tubarao', 'tubarao_martelo', 'tubarao_abissal', 'moreia', 'agua_viva']);
 const PRED_STATES = new Set(['patrol', 'chase', 'warn', 'recover', 'dead']);
 

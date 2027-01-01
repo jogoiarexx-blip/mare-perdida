@@ -234,7 +234,7 @@ export class Modals {
         const def = s ? ITEMS[s.itemId] : null;
         const durability=s?.durability!==undefined&&def?.maxDurability?Math.round(100*s.durability/def.maxDurability):null;
         return `
-          <div class="slot-btn mare-inv-tile ${idx<8?'mare-hot-slot':''} ${idx===ctx.inventory.selectedHotbar?'mare-equipped':''}" data-category="${def?.category??'empty'}" data-slot="${idx}" title="${def ? `${def.name}: ${def.description}` : 'Vazio'}">
+          <div class="slot-btn mare-inv-tile ${idx<8?'mare-hot-slot':''} ${idx===ctx.inventory.selectedHotbar?'mare-equipped':''}" data-rarity="${def&&['reliquia_atlas','registro_atlas'].includes(def.id)?'rare':def&&['bateria','antena','pagina_diario'].includes(def.id)?'story':'common'}" data-category="${def?.category??'empty'}" data-slot="${idx}" title="${def ? `${def.name}: ${def.description}` : 'Vazio'}">
             <span class="slot-key">${idx < 8 ? `Barra ${idx + 1}` : idx + 1}</span>
             <span class="slot-art">${def ? gameIcon(def.id,'item') : ''}</span>
             <span class="slot-count">${s ? (s.durability !== undefined ? `${s.durability}` : s.count) : ''}</span>
@@ -532,6 +532,8 @@ export class Modals {
 
   private renderJournalTab(body: Element, ctx: PanelContext): void {
     const list = ctx.quests.getAllQuests();
+    const priority=(status:string)=>status==='ACTIVE'?0:status==='LOCKED'?1:2;
+    list.sort((a,b)=>priority(a.state.status)-priority(b.state.status)||Number(b.def.type==='main')-Number(a.def.type==='main'));
     body.innerHTML = `
       <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px;font-size:0.9em;">
         <span>${gameIcon('xp')} XP: <strong>${ctx.quests.xp}</strong></span>
@@ -547,15 +549,21 @@ export class Modals {
               : state.status === 'ACTIVE'
                 ? gameIcon('diario') + ' Ativa'
                 : gameIcon('lock') + ' Bloqueada';
+          const r=def.rewards;
+          const prize=[r.xp&&r.xp+' XP',r.credits&&r.credits+' créditos',r.reputation&&'+'+r.reputation.delta+' '+r.reputation.faction,
+            ...r.items?.map(it=>it.count+'× '+ITEMS[it.itemId].name)??[],...r.unlocks?.map(u=>u.replaceAll('_',' '))??[]].filter(Boolean).join(' · ');
           const objs = def.objectives
-            .map((o) => `${o.description} (${state.progress[o.id] ?? 0}/${o.count})`)
-            .join(' · ');
+            .map(o=>{
+              const n=Math.min(o.count,Math.max(0,Number(state.progress[o.id])||0));
+              return `<div class="objective-line"><progress max="${o.count}" value="${n}"></progress><span>${o.description}</span><b>${n}/${o.count}</b></div>`;
+            }).join('');
           return `
-            <div class="recipe-row" style="align-items:flex-start;">
+            <div class="recipe-row expedition" data-route="${def.type}" style="align-items:flex-start;">
               <div>
                 <div><strong>${def.id} — ${def.title}</strong> <span style="font-size:0.8em;color:var(--muted);">[${def.type === 'main' ? 'Principal' : 'Secundária'}]</span></div>
                 <div style="font-size:0.84em;margin:3px 0;">${def.summary}</div>
-                <div style="font-size:0.8em;color:var(--muted);">${objs}</div>
+                <div class="objective-list">${objs}</div>
+                <div class="quest-prize">${state.status==='LOCKED'?'Após '+def.requires.join(', ')+' · ':''}${state.rewardClaimed?'Recebido':'Recompensa'} · ${prize}</div>
               </div>
               <span style="white-space:nowrap;font-size:0.85em;">${badge}</span>
             </div>`;

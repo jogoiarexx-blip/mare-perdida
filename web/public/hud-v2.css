@@ -175,3 +175,44 @@
 
 #hud-hotbar .game-icon.icon-illustrated{width:clamp(29px,2.9vw,40px);height:clamp(29px,2.9vw,40px);}
 @media(max-width:600px){#hud-hotbar .game-icon.icon-illustrated{width:26px;height:26px;}}
+
+#hud-touch:not(.is-building) .build-extra{display:none}
+#hud-touch.is-building .build-extra{background:#174857;color:#d7fbfa;font-weight:700}
+#hud-quest .quest-obj:not(.done){border-left:3px solid #edbd72;padding:4px 0 4px 9px;font-size:.91em}
+#hud-vitals .vital-label .game-icon{width:17px;height:17px;fill-opacity:.66}
+#hud-hotbar .slot-btn.selected{border-color:#ffc56f;box-shadow:inset 0 -3px #ffc56f;background:#284553}
+#ui-root #panel-body .mare-inv-tile[data-rarity=rare]{border-color:#e8b35d!important;background:linear-gradient(140deg,#4f422f,#102d3a)!important}
+#ui-root #panel-body .mare-inv-tile[data-rarity=story]{border-color:#72cecf!important}
+#ui-root #panel-body .mare-inv-tile.mare-slot-picked{outline:3px solid #ffca70;outline-offset:-3px}
+#ui-root #panel-body .expedition[data-route=main]{border-left:3px solid #e5ae62!important}
+.expedition>div:first-child{flex:1;min-width:0}
+.objective-list{display:grid;gap:5px;margin:9px 0}
+.objective-line{display:grid;grid-template-columns:65px 1fr auto;gap:10px;align-items:center;font-size:.87em;color:#c9e2e7}
+.objective-line progress{width:100%;height:7px;accent-color:#52dab4}
+.quest-prize{font-size:.84em;font-weight:600;color:#ffda95}
+#ui-root button:focus-visible,#ui-root [role=button]:focus-visible{outline:3px solid #ffc56a;outline-offset:1px}
+@media(pointer:coarse){
+  #hud-touch .touch-btn {height:46px;min-height:46px;touch-action:none}
+  #hud-quick-btns .btn{min-height:40px}
+  .objective-line{grid-template-columns:40px 1fr auto}
+}
+@media(max-height:460px) and (orientation:landscape){
+  #hud-vitals::before,#hud-quest::before{display:none}
+  #hud-vitals .vital-label span{display:none}
+  #hud-vitals .vital-row{grid-template-columns:17px 1fr auto;align-items:center;gap:3px}
+  #hud-vitals .vital-bar{grid-row:1;grid-column:2}
+  #hud-vitals .vital-val{grid-column:3}
+  #hud-quick-btns{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px!important;padding:3px!important}
+  #hud-quick-btns .btn{font-size:0;min-height:38px}
+  #hud-quick-btns .btn[data-perf]{font-size:11px}
+  #hud-touch .touch-actions{grid-template-columns:repeat(2,51px)}
+  #hud-touch .touch-btn{height:44px;min-height:44px}
+}
+
+@media(max-height:460px) and (orientation:landscape){
+ #hud-toasts{left:50%;transform:translateX(-50%);bottom:62px;max-width:min(48vw,380px);pointer-events:none}
+ #hud-toasts .toast{padding:4px 8px}
+ #hud-toasts .toast:not(:last-child),#ui-root:has(#hud-dialogue:not(.hidden)) #hud-toasts{display:none}
+ #hud-dialogue{max-width:calc(100vw - 265px);left:53%;bottom:65px;padding:10px}
+ #hud-performance{font-size:.68em;max-height:110px;overflow:hidden}
+}

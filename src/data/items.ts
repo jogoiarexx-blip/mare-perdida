@@ -93,6 +93,9 @@ export const ITEMS: Record<string, ItemDef> = {
     stackMax: 20,
     icon: '🧵',
   },
+  coco:{id:'coco',name:'Coco verde',description:'Água de coco e polpa fresca. +24 sede, +8 fome.',category:'consumivel',stackMax:12,icon:'🥥',hungerRestore:8,thirstRestore:24},
+  cogumelo:{id:'cogumelo',name:'Cogumelo âmbar',description:'Cresce nas ilhas verdes. +17 fome, +3 vida.',category:'consumivel',stackMax:12,icon:'🍄',hungerRestore:17,healthRestore:3},
+  registro_atlas:{id:'registro_atlas',name:'Placa de maré Atlas',description:'A marca de sal fica acima da última previsão. Alguém voltou à estação depois da inundação.',category:'missao',stackMax:20,icon:'📟',protectedOnDeath:true},
   carne_crua:{id:'carne_crua',name:'Carne crua',description:'Carne obtida por caça; asse na churrasqueira.',category:'consumivel',stackMax:20,icon:'🥩',hungerRestore:10,thirstRestore:-4},
   carne_assada:{id:'carne_assada',name:'Carne assada',description:'Refeição preparada na churrasqueira.',category:'consumivel',stackMax:20,icon:'🍖',hungerRestore:42,healthRestore:8},
   peixe_cru: {

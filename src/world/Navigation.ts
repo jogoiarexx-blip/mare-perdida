@@ -30,10 +30,10 @@ export function motorStep(heading:number,turn:number,throttle:number,anchored:bo
  const next=heading-r*.7*time,speed=(t<0?1.8:4.2)*t*massMultiplier;
  return {heading:next,dx:-Math.sin(next)*speed*time,dz:-Math.cos(next)*speed*time,used:load*time};
 }
-export function radarIsland(seed:number,x:number,z:number,range=192){
+export function radarIsland(seed:number,x:number,z:number,range=192,archipelago=false){
  const {cx,cz}=chunkAt(x,z),r=Math.ceil(range/CHUNK_SIZE);let nearest:ReturnType<typeof islandForChunk>=null,best=range;
  for(let dz=-r;dz<=r;dz++)for(let dx=-r;dx<=r;dx++){
-  const i=islandForChunk(seed,cx+dx,cz+dz);if(!i)continue;
+  const i=islandForChunk(seed,cx+dx,cz+dz,archipelago);if(!i)continue;
   const dist=Math.max(0,Math.hypot(i.x-x,i.z-z)-i.radius);if(dist<best){nearest=i;best=dist;}
  }return nearest;
 }
@@ -57,7 +57,7 @@ export function minimapSvg(
   yaw:number,
   radar=false,
   partner?:{x:number;z:number}|null,
-  markers:ReadonlyArray<{owner:'host'|'guest';x:number;z:number}>=[]
+  markers:ReadonlyArray<{owner:'host'|'guest';x:number;z:number}>=[],archipelago=false
 ):string{
   const {cx,cz}=chunkAt(x,z),size=40;
   const originX=(cx-1)*CHUNK_SIZE,originZ=(cz-1)*CHUNK_SIZE;
@@ -67,11 +67,12 @@ export function minimapSvg(
   for(let j=0;j<3;j++)for(let i=0;i<3;i++){
     const sx=cx+i-1,sz=cz+j-1,seen=discovery.has(sx,sz);
     content+='<rect x="'+(i*size)+'" y="'+(j*size)+'" width="40" height="40" fill="'+(seen?'#174e67':'#0a2536')+'" stroke="#42647b" stroke-width=".5"/>';
-    const island=seen||radar?islandForChunk(seed,sx,sz):null;
+    const island=seen||radar?islandForChunk(seed,sx,sz,archipelago):null;
     if(island){
       const points=[];for(let k=0;k<16;k++){const a=k*Math.PI/8,r=islandRim(island,a,.86);points.push(px(island.x+Math.cos(a)*r).toFixed(1)+','+py(island.z+Math.sin(a)*r).toFixed(1));}
       const fill={tropical:'#92b97a',rochoso:'#969b95',verde:'#57986a',arenoso:'#dfc58b'}[islandBiome(island)];
       content+='<polygon points="'+points.join(' ')+'" fill="'+fill+'" stroke="#e0cd90" stroke-width="1"/>';
+      if(island.size==='grande')content+='<path d="M-4 3 0 -4 4 3Z" fill="#364c53" stroke="#ffe5a5" stroke-width=".8" transform="translate('+px(island.x).toFixed(1)+' '+py(island.z).toFixed(1)+')"/>';
     }
   }
   const rx=px(raftX),rz=py(raftZ);

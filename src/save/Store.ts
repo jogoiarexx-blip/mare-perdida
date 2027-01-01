@@ -35,6 +35,7 @@ export interface WorldSaveData {
   mode?: SaveScope;
   worldId: string;
   seed: number;
+  islandVersion?: 1 | 2;
   epoch: number;
   savedAtIso: string;
   clock: {
@@ -82,7 +83,13 @@ export interface GameOptions {
   mouseSensitivity: number;
   cameraBob: boolean;
   highContrast: boolean;
-  quality: 'alto' | 'baixo';
+  quality: 'alto' | 'medio' | 'baixo';
+  waterDetail:boolean;
+  particles:boolean;
+  viewDistance:number;
+  canopyDistance:number;
+  resolutionScale:number;
+  showFps:boolean;
   masterVolume: number;
   effectsVolume: number;
   ambienceVolume: number;
@@ -91,6 +98,12 @@ export interface GameOptions {
   touchControls: 'auto' | 'on' | 'off';
 }
 
+export function graphicsProfile(quality:GameOptions['quality']){
+  const low=quality==='baixo',high=quality==='alto';
+  return {quality,shadows:high,waterDetail:!low,particles:!low,
+    viewDistance:high?105:low?78:94,canopyDistance:high?1:low?.62:.8,
+    resolutionScale:high?1:low?.8:.9};
+}
 export const DEFAULT_OPTIONS: GameOptions = {
   hudScale: 1,
   fov: 72,
@@ -98,6 +111,7 @@ export const DEFAULT_OPTIONS: GameOptions = {
   cameraBob: true,
   highContrast: false,
   quality: 'alto',
+  waterDetail:true,particles:true,viewDistance:105,canopyDistance:1,resolutionScale:1,showFps:false,
   masterVolume: 0.55,
   effectsVolume: 1,
   ambienceVolume: 1,
@@ -365,8 +379,15 @@ export class SaveStore {
     try {
       if (typeof localStorage === 'undefined') return { ...DEFAULT_OPTIONS };
       const raw = localStorage.getItem(OPTIONS_KEY);
-      if (!raw) return { ...DEFAULT_OPTIONS };
-      return { ...DEFAULT_OPTIONS, ...(JSON.parse(raw) as Partial<GameOptions>) };
+      if (!raw) return typeof matchMedia==='function'&&matchMedia('(pointer:coarse)').matches
+        ? {...DEFAULT_OPTIONS,...graphicsProfile(navigator.hardwareConcurrency<=4?'baixo':'medio')}:{...DEFAULT_OPTIONS};
+      const saved=JSON.parse(raw) as Partial<GameOptions>;
+      const opts={...DEFAULT_OPTIONS,...graphicsProfile(saved.quality??'alto'),...saved};
+      const clamp=(v:number,min:number,max:number)=>Number.isFinite(v)?Math.max(min,Math.min(max,v)):max;
+      opts.viewDistance=clamp(opts.viewDistance,70,110);
+      opts.resolutionScale=clamp(opts.resolutionScale,.6,1);
+      opts.canopyDistance=clamp(opts.canopyDistance,.5,1);
+      return opts;
     } catch {
       return { ...DEFAULT_OPTIONS };
     }

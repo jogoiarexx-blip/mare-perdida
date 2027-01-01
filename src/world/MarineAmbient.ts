@@ -66,7 +66,7 @@ export class MarineAmbient {
     this.rain=new THREE.LineSegments(rainGeo,new THREE.LineBasicMaterial({color:0xa9d0e3,transparent:true,opacity:.32,depthWrite:false}));
     this.rain.frustumCulled=false; this.rain.visible=false; scene.add(this.rain);
   }
-  update(x:number,z:number,y:number,t:number,storm:number,low:boolean,view?:Visibility) {
+  update(x:number,z:number,y:number,t:number,storm:number,low:boolean,view?:Visibility,particles=true) {
     const budget=ambientBudget(low);
     // A água é opaca: cardumes são úteis durante o mergulho, sem desenhar peixes ocultos acima dela.
     this.fish.position.set(x,0,z);
@@ -145,7 +145,7 @@ export class MarineAmbient {
       this.whale.rotation.set(-Math.cos((whaleCycle / 0.35) * Math.PI) * 0.25, wa + Math.PI / 2, 0);
     }
 
-    this.rain.visible=storm>.04&&!wet;
+    this.rain.visible=particles&&storm>.04&&!wet;
     if(this.rain.visible){
       const count=Math.min(budget.rain,this.maxRain,Math.ceil(this.maxRain*Math.min(1,storm/.45)));
       this.rain.geometry.setDrawRange(0,count*2);
@@ -156,7 +156,7 @@ export class MarineAmbient {
         const height=((this.rainSeed[s+2]*11-t*13)%11+11)%11;
         const py=-2+height;
         this.rainPositions[p]=px; this.rainPositions[p+1]=py; this.rainPositions[p+2]=pz;
-        this.rainPositions[p+3]=px+.13; this.rainPositions[p+4]=py+.68; this.rainPositions[p+5]=pz+.05;
+        this.rainPositions[p+3]=px+.08+storm*(.16+.07*Math.sin(t*.73)); this.rainPositions[p+4]=py+.68; this.rainPositions[p+5]=pz+.05;
       }
       this.rain.geometry.getAttribute('position').needsUpdate=true;
     }

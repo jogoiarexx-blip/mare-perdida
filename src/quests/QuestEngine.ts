@@ -1,5 +1,5 @@
 import type { EventBus } from '../core/EventBus';
-import { CHAPTER_1_QUESTS, CHAPTER_2_QUESTS, DIVE_QUESTS, type QuestDef, type QuestStatus } from '../data/quests';
+import { EXPEDITIONS, CHAPTER_1_QUESTS, CHAPTER_2_QUESTS, DIVE_QUESTS, type QuestDef, type QuestStatus } from '../data/quests';
 
 export interface QuestRuntimeState {
   status: QuestStatus;
@@ -33,6 +33,7 @@ export class QuestEngine {
   private rewardCallback?: (quest: QuestDef) => void;
   private dialogueCallback?: (speaker: string, lines: string[]) => void;
   private stateSnapshotProvider?: () => {
+    repelled?:boolean;
     inventoryCounts: Record<string, number>;
     foundationCount: number;
     placedModuleKinds: Set<string>;
@@ -40,8 +41,10 @@ export class QuestEngine {
 
   constructor(
     private readonly bus: EventBus,
-    private readonly defs: QuestDef[] = [...CHAPTER_1_QUESTS,...CHAPTER_2_QUESTS,...DIVE_QUESTS]
+    private readonly defs: QuestDef[] = [...CHAPTER_1_QUESTS,...CHAPTER_2_QUESTS,...DIVE_QUESTS],
+    archipelago=false
   ) {
+    if(archipelago)this.defs=[...this.defs,...EXPEDITIONS];
     this.initStates();
     this.bindEvents();
   }
@@ -56,7 +59,8 @@ export class QuestEngine {
 
   setStateSnapshotProvider(
     provider: () => {
-      inventoryCounts: Record<string, number>;
+      repelled?:boolean;
+    inventoryCounts: Record<string, number>;
       foundationCount: number;
       placedModuleKinds: Set<string>;
     }
@@ -88,12 +92,15 @@ export class QuestEngine {
       let changed = false;
       for (const obj of q.objectives) {
         if (obj.kind === 'collect') {
-          const have = snap.inventoryCounts[obj.target] ?? 0;
+          const usedInRadio=q.id==='M04' && snap.placedModuleKinds.has('radio') && ['antena','bateria'].includes(obj.target);
+          const have = usedInRadio?1:snap.inventoryCounts[obj.target] ?? 0;
           const next = Math.min(obj.count, Math.max(st.progress[obj.id] ?? 0, have));
           if (next !== st.progress[obj.id]) {
             st.progress[obj.id] = next;
             changed = true;
           }
+        } else if(obj.kind==='bossResolve' && obj.target==='B01' && snap.repelled && !st.progress[obj.id]){
+          st.progress[obj.id]=1;changed=true;
         } else if (obj.kind === 'place' && snap.placedModuleKinds.has(obj.target)) {
           if ((st.progress[obj.id] ?? 0) < 1) {
             st.progress[obj.id] = Math.min(obj.count, Math.max(st.progress[obj.id] ?? 0, 1));
@@ -236,6 +243,7 @@ export class QuestEngine {
         st.status = 'ACTIVE';
         unlockedAny = true;
         this.bus.emit('questUpdated', { questId: q.id, status: 'ACTIVE' });
+        this.bus.emit('notification',{text:'Nova missão · '+q.title,kind:'info'});
         if (q.dialogueOnStart) {
           this.dialogueCallback?.(q.dialogueOnStart.speaker, q.dialogueOnStart.lines);
         }

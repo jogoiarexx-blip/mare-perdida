@@ -2,7 +2,7 @@ import { coastalSurface } from '../render/CoastalSurface';
 import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
 import { chunkAt,chunkKey,chunkRadius,desiredChunks,islandForChunk,islandHeight,islandBiome,type IslandSpec } from './ChunkLayout';
-import { palmCrown,ruinGeometry,vegetationLod,coastalRock } from './IslandGeometry';
+import { coastalBush,salvageCrate,islandTrunk,grottoWall,grottoGeometry,palmCrown,ruinGeometry,vegetationLod,coastalRock } from './IslandGeometry';
 import {validResourceId,blocksResourceMovement,resourcesForIsland,type IslandResource,type ResourceKind} from './IslandResources';
 
 import {prepareChunk,terrainFromPayload,type ChunkPayload,type ChunkResponse} from './ChunkPayload';
@@ -15,6 +15,9 @@ export class ChunkManager {
   readonly group=new THREE.Group();
   private readonly chunks=new Map<string,LoadedChunk>();
   private seed:number;
+  private archipelago=false;
+  viewDistance=105;
+  canopyDistance=1;
   private worker:Worker|null=null;
   private readonly pending=new Map<string,PendingChunk>();
   private serial=0;
@@ -23,21 +26,23 @@ export class ChunkManager {
   private lastQueueX=Infinity;
   private lastQueueZ=Infinity;
   private readonly depleted=new Set<string>();
-  private readonly bushGeo=new THREE.IcosahedronGeometry(.68,0);
-  private readonly bushMat=new THREE.MeshStandardMaterial({color:0x629944,roughness:1});
-  private readonly chestGeo=new THREE.BoxGeometry(.95,.63,.66);
-  private readonly chestMat=new THREE.MeshStandardMaterial({color:0xb27a45,roughness:.85});
+  private readonly bushGeo=coastalBush();
+  private readonly bushMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
+  private readonly chestGeo=salvageCrate();
+  private readonly chestMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.78});
   private low:boolean;
   private readonly terrainMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:1});
-  private readonly trunkGeo=new THREE.CylinderGeometry(.085,.18,2.8,6);
+  private readonly trunkGeo=islandTrunk();
   private readonly crownGeo=palmCrown();
   private readonly simpleCrownGeo=palmCrown(3);
   private readonly simpleTrunkGeo=new THREE.CylinderGeometry(.085,.18,2.8,4);
   private readonly simpleRockGeo=new THREE.IcosahedronGeometry(.7,0);
+  private readonly grottoGeo=grottoGeometry();
   private readonly ruinGeo=ruinGeometry();
   private readonly ruinMat=new THREE.MeshStandardMaterial({color:0x88857a,roughness:1});
   private readonly tint=new THREE.Color();
   private readonly rockGeo=coastalRock();
+  private readonly detailedTrunkMat=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.96});
   private readonly trunkMat=new THREE.MeshStandardMaterial({color:0x9f7144,roughness:.95});
   private readonly crownMat=new THREE.MeshStandardMaterial({color:0x69a449,roughness:.9,side:THREE.DoubleSide});
   private readonly rockMat=new THREE.MeshStandardMaterial({color:0x827b6d,roughness:1});
@@ -58,7 +63,7 @@ export class ChunkManager {
   get visibleIslandCount(){let n=0;for(const c of this.chunks.values())if(c.island?.root.visible)n++;return n;}
   get loadedCount(){return this.chunks.size;}
   get islandCount(){let n=0;for(const c of this.chunks.values())if(c.island)n++;return n;}
-  reset(seed:number,low=this.low,depleted:readonly string[]=[]){for(const c of this.chunks.values())this.unload(c);this.chunks.clear();this.pending.clear();this.queueCenter='';this.seed=seed;this.low=low;this.depleted.clear();for(const id of depleted)if(validResourceId(id))this.depleted.add(id);}
+  reset(seed:number,low=this.low,depleted:readonly string[]=[],archipelago=this.archipelago){this.archipelago=archipelago;for(const c of this.chunks.values())this.unload(c);this.chunks.clear();this.pending.clear();this.queueCenter='';this.seed=seed;this.low=low;this.depleted.clear();for(const id of depleted)if(validResourceId(id))this.depleted.add(id);}
   serializeResources():string[]{return [...this.depleted].sort();}
   setQuality(low:boolean){if(this.low!==low)this.reset(this.seed,low,this.serializeResources());}
   update(x:number,z:number,budget=1){
@@ -80,7 +85,7 @@ export class ChunkManager {
       if(budget<=0)break;
       const key=chunkKey(target.cx,target.cz);
       if(this.chunks.has(key)||this.pending.has(key))continue;
-      const spec=islandForChunk(this.seed,target.cx,target.cz);
+      const spec=islandForChunk(this.seed,target.cx,target.cz,this.archipelago);
       if(!spec){this.chunks.set(key,{...target,island:null});budget--;continue;}
       // O setor sob os pés deve estar disponível imediatamente, inclusive após carregar um save.
       if(this.worker&&key!==centerKey){
@@ -96,14 +101,14 @@ export class ChunkManager {
     for(const c of this.chunks.values()){
       const v=c.island;if(!v)continue;
       const dist=Math.hypot(v.spec.x-x,v.spec.z-z)-v.spec.radius;
-      v.root.visible=dist<105;
+      v.root.visible=dist<this.viewDistance;
       const detailed=dist<(v.detailed?58:48);
       if(detailed!==v.detailed){
         v.detailed=detailed;v.terrain.geometry=detailed?v.near:v.far;
       }
-      const level=vegetationLod(dist,v.vegetationLevel);
+      const level=vegetationLod(dist/this.canopyDistance,v.vegetationLevel);
       if(level!==v.vegetationLevel)this.setVegetationLod(v,level);
-      v.ruin.visible=dist<82;
+      v.ruin.visible=v.spec.size!=='pequena'&&dist<82;
       // Solo distante não participa da passagem de sombras.
       v.terrain.receiveShadow=detailed;
     }
@@ -116,7 +121,7 @@ export class ChunkManager {
       const v=chunk.island;
       if(!v)continue;
       const s=v.spec, d2=(eye.x-s.x)**2+(eye.z-s.z)**2;
-      v.root.visible=d2<(105+s.radius)**2 && (
+      v.root.visible=d2<(this.viewDistance+s.radius)**2 && (
         (shadows && d2<(s.radius+28)**2) || view.visible(s.x,3,s.z,s.radius+5)
       );
       if(v.root.visible && d2<best){best=d2;closest=s;}
@@ -128,7 +133,7 @@ export class ChunkManager {
     const min=chunkAt(x-radius,z-radius),max=chunkAt(x+radius,z+radius);
     for(let cz=min.cz;cz<=max.cz;cz++)for(let cx=min.cx;cx<=max.cx;cx++){
       const loaded=this.chunks.get(chunkKey(cx,cz));
-      const spec=loaded?loaded.island?.spec??null:islandForChunk(this.seed,cx,cz);
+      const spec=loaded?loaded.island?.spec??null:islandForChunk(this.seed,cx,cz,this.archipelago);
       if(spec&&(spec.x-x)**2+(spec.z-z)**2<=(spec.radius+radius)**2)return true;
     }
     return false;
@@ -138,7 +143,7 @@ export class ChunkManager {
     const {cx,cz}=chunkAt(x,z);
     const key=chunkKey(cx,cz);
     const loaded=this.chunks.get(key);
-    const spec=loaded?loaded.island?.spec??null:islandForChunk(this.seed,cx,cz);
+    const spec=loaded?loaded.island?.spec??null:islandForChunk(this.seed,cx,cz,this.archipelago);
     return spec?islandHeight(spec,x,z):null;
   }
   /** Bloqueio inicial do centro da jangada em terra; casco completo será etapa posterior. */
@@ -186,7 +191,7 @@ export class ChunkManager {
     const cx = Number(parts[1]), cz = Number(parts[2]);
     const loaded = this.chunks.get(chunkKey(cx, cz))?.island;
     const resources = loaded?.resources ?? (() => {
-      const spec = islandForChunk(this.seed, cx, cz);
+      const spec = islandForChunk(this.seed, cx, cz,this.archipelago);
       return spec ? resourcesForIsland(spec) : [];
     })();
     const node = resources.find((n) => n.id === id);
@@ -228,12 +233,14 @@ export class ChunkManager {
   }
   blocksMovement(x:number,z:number,y:number,fromX:number,fromZ:number):boolean{
     const {cx,cz}=chunkAt(x,z);const v=this.chunks.get(chunkKey(cx,cz))?.island;
+    if(v && grottoWall(v.spec,x,z) && !grottoWall(v.spec,fromX,fromZ))return true;
     return v?blocksResourceMovement(v.resources,this.depleted,x,z,y,fromX,fromZ):false;
   }
   private setVegetationLod(v:IslandView,level:0|1|2):void{
     v.vegetationLevel=level;v.decor.visible=level!==2;
     const palms=v.batches.get('palm')!,rocks=v.batches.get('rock')!;
-    palms[0].geometry=level===0?this.trunkGeo:this.simpleTrunkGeo;
+    palms[0].geometry=level===0&&!this.low?this.trunkGeo:this.simpleTrunkGeo;
+    palms[0].material=level===0&&!this.low?this.detailedTrunkMat:this.trunkMat;
     palms[1].geometry=level===0&&!this.low?this.crownGeo:this.simpleCrownGeo;
     rocks[0].geometry=level===0&&!this.low?this.rockGeo:this.simpleRockGeo;
     for(const m of palms)m.castShadow=level===0&&!this.low;
@@ -254,12 +261,15 @@ export class ChunkManager {
         }else{
           this.dummy.position.set(x,p.y+(kind==='chest'?.315:.2)*p.scale,z);
           if(kind==='rock')this.dummy.scale.set(p.scale,p.scale*.65,p.scale);
-          if(kind==='bush')this.dummy.scale.set(p.scale,p.scale*.7,p.scale);
+          if(kind==='bush'){
+            this.dummy.scale.set(p.scale,p.scale*.7,p.scale);
+            batches[0].setColorAt(i,this.tint.setHex(p.loot[0].itemId==='cogumelo'?0xffc574:0xffffff));
+          }
           this.dummy.updateMatrix();batches[0].setMatrixAt(i,this.dummy.matrix);
         }
         i++;
       }
-      for(const mesh of batches){mesh.count=i;mesh.visible=i>0;mesh.instanceMatrix.needsUpdate=true;mesh.computeBoundingSphere();}
+      for(const mesh of batches){mesh.count=i;mesh.visible=i>0;mesh.instanceMatrix.needsUpdate=true;if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;mesh.computeBoundingSphere();}
       if(kind==='bush'||kind==='chest')for(const mesh of batches)mesh.visible=i>0&&v.vegetationLevel===0;
     }
   }
@@ -282,10 +292,11 @@ export class ChunkManager {
     const crowns=batches.get('palm')![1];
     for(let i=0;i<crowns.count;i++)crowns.setColorAt(i,this.tint.setHex(crownTint).multiplyScalar(.86+.14*Math.sin(i*2.4+spec.seed)**2));
     if(crowns.instanceColor)crowns.instanceColor.needsUpdate=true;
-    const ruin=new THREE.Mesh(this.ruinGeo,this.ruinMat);
+    const ruin=new THREE.Mesh(spec.size==='grande'?this.grottoGeo:this.ruinGeo,this.ruinMat);
     const chest=resources.find(n=>n.kind==='chest')!;
     // Pedras baixas junto ao caixote; centro aberto e acessível.
-    ruin.position.set(chest.x-spec.x,chest.y-.02,chest.z-spec.z);ruin.rotation.y=chest.angle;
+    ruin.position.set(chest.x-spec.x,chest.y-.02,chest.z-spec.z);ruin.rotation.y=spec.size==='grande'?0:chest.angle;
+    if(spec.size==='pequena')ruin.visible=false;
     root.add(ruin);this.group.add(root);
     const view:IslandView={spec,root,terrain,near,far,decor,detailed:false,vegetationLevel:2,ruin,resources,batches};
     this.refreshResources(view);this.setVegetationLod(view,2);return view;
@@ -296,5 +307,5 @@ export class ChunkManager {
     for(const obj of v.decor.children)if(obj instanceof THREE.InstancedMesh)obj.dispose();
     v.root.clear();
   }
-  dispose(){this.disableWorker();this.reset(this.seed);this.terrainMat.dispose();this.trunkGeo.dispose();this.crownGeo.dispose();this.rockGeo.dispose();this.trunkMat.dispose();this.crownMat.dispose();this.rockMat.dispose();this.bushGeo.dispose();this.bushMat.dispose();this.chestGeo.dispose();this.chestMat.dispose();this.simpleCrownGeo.dispose();this.simpleTrunkGeo.dispose();this.simpleRockGeo.dispose();this.ruinGeo.dispose();this.ruinMat.dispose();}
+  dispose(){this.disableWorker();this.reset(this.seed);this.terrainMat.dispose();this.trunkGeo.dispose();this.crownGeo.dispose();this.rockGeo.dispose();this.trunkMat.dispose();this.detailedTrunkMat.dispose();this.crownMat.dispose();this.rockMat.dispose();this.bushGeo.dispose();this.bushMat.dispose();this.chestGeo.dispose();this.chestMat.dispose();this.simpleCrownGeo.dispose();this.simpleTrunkGeo.dispose();this.simpleRockGeo.dispose();this.grottoGeo.dispose();this.ruinGeo.dispose();this.ruinMat.dispose();}
 }

@@ -1,4 +1,4 @@
-import { DEFAULT_OPTIONS,type GameOptions } from '../save/Store';
+import { graphicsProfile,DEFAULT_OPTIONS,type GameOptions } from '../save/Store';
 import {gameIcon} from './Icons';
 export function renderSettings(root:Element,initial:GameOptions,onChange:(options:GameOptions)=>void):void{
  let o={...initial};
@@ -8,10 +8,16 @@ export function renderSettings(root:Element,initial:GameOptions,onChange:(option
  const draw=()=>{
  root.innerHTML=`<div class="settings-grid">
  <section><h3>${gameIcon('opcoes')} Gráficos</h3>
- <label class="settings-field">Qualidade gráfica<select id="opt-quality"><option value="alto" ${o.quality==='alto'?'selected':''}>Alta — todos os detalhes</option><option value="baixo" ${o.quality==='baixo'?'selected':''}>Baixa — desempenho</option></select></label>
+ <label class="settings-field">Qualidade gráfica<select id="opt-quality"><option value="alto" ${o.quality==='alto'?'selected':''}>Alta — todos os detalhes</option><option value="medio" ${o.quality==='medio'?'selected':''}>Média · equilibrada</option><option value="baixo"  ${o.quality==='baixo'?'selected':''}>Baixa — desempenho</option></select></label>
  ${check('shadows','Sombras dinâmicas',o.shadows)}
+ ${check('water','Ondas detalhadas',o.waterDetail)}
+ ${check('particles','Partículas de água e chuva',o.particles)}
+ ${check('fps','Monitor de desempenho',o.showFps)}
+ ${range('distance','Visão de ilhas',o.viewDistance,70,110,1,n=>n+' m')}
+ ${range('canopy','Alcance da vegetação',o.canopyDistance,.5,1,.01,percent)}
+ ${range('resolution','Escala de resolução',o.resolutionScale,.6,1,.05,percent)}
  ${range('fov','Campo de visão',o.fov,60,95,1,n=>n+'°')}
- <small>Resolução adaptativa automática em ambos os modos. A qualidade alta mantém os detalhes do cenário.</small></section>
+ <small>A escala limita a resolução adaptativa. O alcance altera apenas os detalhes distantes.</small></section>
  <section><h3>${gameIcon('radio')} Áudio</h3>
  ${range('vol','Volume geral',o.masterVolume,0,1,.05,percent)}
  ${range('effects','Efeitos sonoros',o.effectsVolume,0,1,.05,percent)}
@@ -29,12 +35,13 @@ export function renderSettings(root:Element,initial:GameOptions,onChange:(option
  <small>As alterações são aplicadas e salvas automaticamente neste navegador.</small></section>
  </div><div class="settings-footer"><button type="button" class="btn" id="opt-defaults">Restaurar padrões</button><span>Configurações salvas automaticamente</span></div>`;
  const commit=()=>onChange({...o});
- const bindRange=(id:string,key:'fov'|'hudScale'|'masterVolume'|'effectsVolume'|'ambienceVolume'|'mouseSensitivity',format:(n:number)=>string)=>{
+ const bindRange=(id:string,key:'viewDistance'|'canopyDistance'|'resolutionScale'|'fov'|'hudScale'|'masterVolume'|'effectsVolume'|'ambienceVolume'|'mouseSensitivity',format:(n:number)=>string)=>{
  root.querySelector<HTMLInputElement>('#opt-'+id)?.addEventListener('input',e=>{const n=Number((e.target as HTMLInputElement).value);o[key]=n;const out=root.querySelector('#opt-'+id+'-value');if(out)out.textContent=format(n);commit();});
  };
+ bindRange('distance','viewDistance',n=>n+' m');bindRange('resolution','resolutionScale',percent);bindRange('canopy','canopyDistance',percent);
  bindRange('fov','fov',n=>n+'°');bindRange('scale','hudScale',n=>n.toFixed(2)+'×');bindRange('sens','mouseSensitivity',n=>n.toFixed(2)+'×');bindRange('vol','masterVolume',percent);bindRange('effects','effectsVolume',percent);bindRange('ambience','ambienceVolume',percent);
- for(const [id,key] of [['shadows','shadows'],['contrast','highContrast'],['bob','cameraBob'],['autocollect','autoCollectNear']] as const)root.querySelector<HTMLInputElement>('#opt-'+id)?.addEventListener('change',e=>{o[key]=(e.target as HTMLInputElement).checked;commit();});
- root.querySelector<HTMLSelectElement>('#opt-quality')?.addEventListener('change',e=>{o.quality=(e.target as HTMLSelectElement).value==='baixo'?'baixo':'alto';commit();});
+ for(const [id,key] of [['water','waterDetail'],['particles','particles'],['fps','showFps'],['shadows','shadows'],['contrast','highContrast'],['bob','cameraBob'],['autocollect','autoCollectNear']] as const)root.querySelector<HTMLInputElement>('#opt-'+id)?.addEventListener('change',e=>{o[key]=(e.target as HTMLInputElement).checked;commit();});
+ root.querySelector<HTMLSelectElement>('#opt-quality')?.addEventListener('change',e=>{o={...o,...graphicsProfile((e.target as HTMLSelectElement).value as GameOptions['quality'])};commit();draw();root.querySelector<HTMLElement>('#opt-quality')?.focus();});
  root.querySelector<HTMLSelectElement>('#opt-touch')?.addEventListener('change',e=>{o.touchControls=(e.target as HTMLSelectElement).value as GameOptions['touchControls'];commit();});
  root.querySelector('#opt-defaults')?.addEventListener('click',()=>{o={...DEFAULT_OPTIONS};commit();draw();});
  };

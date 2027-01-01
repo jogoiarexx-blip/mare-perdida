@@ -44,7 +44,7 @@ export class RaftRenderer {
     depthWrite: false,
   });
   private readonly ghostInvalidMat = new THREE.MeshBasicMaterial({
-    color: 0xe84848,
+    color: 0xff6a4a,wireframe:true,
     transparent: true,
     opacity: 0.48,
     depthWrite: false,
@@ -52,6 +52,7 @@ export class RaftRenderer {
 
   constructor() {
     this.ghostMesh = new THREE.Mesh(this.ghostBoxGeo, this.ghostValidMat);
+    this.ghostMesh.renderOrder=8;
     this.ghostMesh.visible = false;
     this.root.add(this.ghostMesh);
   }
@@ -83,7 +84,7 @@ export class RaftRenderer {
     this.ensureFoundationBatches(grid.foundations.size);
     let signature='';
     for(const [key,cell] of grid.foundations) {
-      signature+=key+':'+Number(Boolean(cell.isCore))+Number(cell.reinforced)+Number(cell.hp<cell.maxHp*.55)+':'+cell.material+':'+cell.finish+';';
+      signature+=key+':'+Number(Boolean(cell.isCore))+Number(cell.reinforced)+Math.ceil(cell.hp/cell.maxHp*4)+':'+cell.material+':'+cell.finish+';';
     }
     if(signature===this.foundationSignature) return;
     this.foundationSignature=signature;
@@ -93,7 +94,7 @@ export class RaftRenderer {
       this.instanceMatrix.makeTranslation(x,.08,z);
       if(cell.material==='metal'){this.metalBatch.setMatrixAt(metal++,this.instanceMatrix);continue;}
       this.deckBatch.setMatrixAt(deck,this.instanceMatrix);
-      const color=cell.hp<cell.maxHp*.55?0x6e3b2e:cell.finish==='light'?0xd6b184:cell.finish==='dark'?0x503a2b:cell.isCore?0xb68249:cell.reinforced?0x725039:0x9c6b3b;
+      const color=cell.hp<=cell.maxHp*.25?0x693025:cell.hp<=cell.maxHp*.5?0x975038:cell.hp<=cell.maxHp*.75?0xb77642:cell.finish==='light'?0xd6b184:cell.finish==='dark'?0x503a2b:cell.isCore?0xb68249:cell.reinforced?0x725039:0x9c6b3b;
       this.deckBatch.setColorAt(deck++,this.instanceColor.setHex(color));
       if(cell.reinforced){
         this.instanceMatrix.makeTranslation(x,0,z);

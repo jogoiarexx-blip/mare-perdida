@@ -37,6 +37,7 @@ export type ExploreState = {
   lootedPois: string[];
   markers: MapMarker[];
   quests: SerializedQuestEngine;
+  world?: {seed:number;islandVersion:1|2};
 };
 
 const int = (x: unknown, min: number, max: number): x is number =>
@@ -124,5 +125,7 @@ export function readExplore(p: any): ExploreRequest | ExploreState | null {
     lootedPois: [...p.lootedPois],
     markers,
     quests: p.quests as SerializedQuestEngine,
+    ...(p.world && Number.isSafeInteger(p.world.seed) && [1,2].includes(p.world.islandVersion)
+      ? {world:{seed:p.world.seed,islandVersion:p.world.islandVersion}} : {}),
   };
 }

@@ -126,7 +126,8 @@ export class PresenceSession {
     depletedDive: string[],
     lootedPois: string[],
     markers: MapMarker[],
-    quests: SerializedQuestEngine
+    quests: SerializedQuestEngine,
+    world?:ExploreState['world']
   ): void {
     if (!this.host || !this.link.presenceReady) return;
     this.exploreTimer += dt;
@@ -147,7 +148,7 @@ export class PresenceSession {
       depletedDive,
       lootedPois,
       markers,
-      quests,
+      quests,world,
     };
     if (this.link.sendWorld(packet, sig !== this.sentExploreSig)) {
       this.exploreTimer = 0;

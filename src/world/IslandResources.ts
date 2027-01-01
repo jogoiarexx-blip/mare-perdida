@@ -1,5 +1,6 @@
 import { islandDecor } from './IslandGeometry';
-import type { IslandSpec } from './ChunkLayout';
+import { SeededRng } from '../core/SeededRng';
+import { islandBiome,islandHeight,type IslandSpec } from './ChunkLayout';
 
 export type ResourceKind='palm'|'rock'|'bush'|'chest';
 export interface IslandResource {
@@ -14,6 +15,7 @@ const definitions:Record<ResourceKind,{count:number;radius:number;label:string;l
 };
 /** IDs não dependem de qualidade ou ordem de streaming. */
 export function resourcesForIsland(spec:IslandSpec):IslandResource[]{
+  if(spec.size)return archipelagoResources(spec);
   const out:IslandResource[]=[];
   for(const kind of ['palm','rock','bush','chest'] as const){
     const def=definitions[kind];
@@ -22,6 +24,52 @@ export function resourcesForIsland(spec:IslandSpec):IslandResource[]{
     for(let i=0;i<decor.length;i++){
       const d=decor[i];
       out.push({...d,id:spec.id+':'+kind+':'+i,kind,x:spec.x+d.x,z:spec.z+d.z,radius:def.radius*d.scale,label:def.label,loot:def.loot.map(l=>({...l}))});
+    }
+  }
+  return out;
+}
+// Reserva o centro para o marco e uma passagem até a praia. Cada espécie
+// tem um fluxo independente, assim novos sorteios de loot não deslocam árvores.
+function archipelagoResources(spec:IslandSpec):IslandResource[]{
+  const out:IslandResource[]=[];
+  const biome=islandBiome(spec);
+  const scale=spec.size==='pequena'?.32:spec.size==='grande'?1.85:1;
+  const [palms,rocks,bushes]={
+    tropical:[14,6,6],verde:[17,5,9],rochoso:[4,16,3],arenoso:[5,7,2]
+  }[biome];
+  const counts={palm:palms,rock:rocks,bush:bushes,chest:1};
+  const bonus={tropical:'coco',verde:'cogumelo',rochoso:'sucata',arenoso:'agua_pura'}[biome];
+  for(const kind of ['chest','palm','rock','bush'] as const){
+    const rng=new SeededRng(spec.seed+':v2:'+kind);
+    const def=definitions[kind];
+    const count=kind==='chest'?1:Math.max(1,Math.round(counts[kind]*scale*rng.range(.72,1.25)));
+    for(let i=0;i<count;i++){
+      for(let attempt=0;attempt<24;attempt++){
+        const angle=rng.range(0,Math.PI*2);
+        const radius=kind==='chest'?0:spec.radius*Math.sqrt(rng.range(.05,kind==='rock'?.59:.44));
+        const x=spec.x+radius*Math.cos(angle),z=spec.z+radius*Math.sin(angle);
+        const y=islandHeight(spec,x,z);
+        if(y===null||y<.45)continue;
+        if(kind!=='chest' && (radius<3 || (x>spec.x && Math.abs(z-spec.z)<1.3)))continue;
+        if(out.some(n=>Math.hypot(n.x-x,n.z-z)<n.radius+1.35))continue;
+        const s=kind==='chest'?1:rng.range(.78,1.33);
+        const loot=def.loot.map(l=>({...l}));
+        let label=def.label;
+        if(kind==='chest'){
+          const extra=new SeededRng(spec.seed+':cache');
+          loot.push({itemId:bonus,count:spec.size==='grande'?3:1});
+          if(spec.size!=='pequena')loot.push({itemId:extra.pick(['tecido','madeira','fibra']),count:extra.int(2,4)});
+          if(spec.size==='grande')loot.push({itemId:'registro_atlas',count:1});
+          label=spec.size==='grande'?'Recuperar arquivo Atlas':'Abrir caixa de provisões';
+        }else if(kind==='palm' && biome==='tropical'){
+          loot.push({itemId:'coco',count:1});
+          label='Cortar coqueiro e colher coco (machado)';
+        }else if(kind==='bush' && biome==='verde'){
+          loot[0]={itemId:'cogumelo',count:2};label='Colher cogumelos e fibras';
+        }
+        out.push({id:spec.id+':'+kind+':'+i,kind,x,y,z,scale:s,angle,radius:def.radius*s,label,loot});
+        break;
+      }
     }
   }
   return out;

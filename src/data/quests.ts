@@ -52,6 +52,23 @@ export interface QuestDef {
   };
 }
 
+export const EXPEDITIONS:QuestDef[]=[
+  {id:'S011',chapter:2,type:'side',title:'A despensa de Bento',
+    summary:'Corte coqueiros nas ilhas tropicais e procure cogumelos nos arbustos das ilhas verdes. As caixas também guardam provisões.',
+    requires:[],objectives:[
+      {id:'coco',description:'Encontrar um coco verde',kind:'collect',target:'coco',count:1,scope:'world'},
+      {id:'fungo',description:'Colher cogumelos âmbar',kind:'collect',target:'cogumelo',count:2,scope:'world'}],
+    rewards:{xp:70,credits:25},failPolicy:'Procure outro arquipélago.',
+    dialogueOnComplete:{speaker:'Bento',lines:['Minha avó secava esses cogumelos nas redes. Se chover, guarde um punhado na cabine.']}},
+  {id:'S012',chapter:3,type:'side',title:'Acima da linha da água',
+    summary:'Procure a gruta no cume de uma ilha grande. Compare sua placa com a relíquia de um naufrágio submerso.',
+    requires:[],objectives:[
+      {id:'placa',description:'Abrir a caixa da gruta',kind:'collect',target:'registro_atlas',count:1,scope:'world'},
+      {id:'reliquia',description:'Abrir o baú do casco submerso',kind:'collect',target:'reliquia_atlas',count:1,scope:'world'}],
+    rewards:{xp:140,credits:60,reputation:{faction:'farol',delta:8}},failPolicy:'Há outras estações e cascos.',
+    dialogueOnComplete:{speaker:'Lia • Atlas',lines:['Os dois números de série são iguais. A estação ainda transmitia quando o navio afundou.','Alguém lá em cima recebeu o pedido de socorro.']}}
+];
+
 export const CHAPTER_1_QUESTS: QuestDef[] = [
   {
     id: 'M01',
@@ -72,7 +89,7 @@ export const CHAPTER_1_QUESTS: QuestDef[] = [
       speaker: 'Diário de Bordo',
       lines: [
         'Ano 2089. As águas engoliram as costas após o colapso do Projeto Atlas.',
-        'Você desperta numa pequena jangada. Use o gancho ou nade até os destroços para garantir o básico.',
+        'Você desperta numa pequena jangada. Recolha detritos próximos com E ou Ação. Abra a mochila e fabrique seu primeiro gancho.',
       ],
     },
   },
