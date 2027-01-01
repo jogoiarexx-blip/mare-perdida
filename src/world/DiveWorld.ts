@@ -3,7 +3,21 @@ import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
 import {combine} from '../render/DetailGeometry';
 import {diveNodes,seabedHeight,validDiveId,hasWreckRoom,wreckWall,type DiveNode} from './DiveLayout';
-interface Tile{root:THREE.Group;floor:THREE.Mesh;nodes:DiveNode[];meshes:Map<string,THREE.Mesh>;}
+// The rare chest is inside the hull. Project its enclosing box onto
+// the opening between the walls, leaving clearance at both entrances.
+export function throughWreckPortal(eye:THREE.Vector3,wreck:{x:number;y:number;z:number}){
+ const x=Math.abs(eye.x-wreck.x),y=eye.y-wreck.y,z=eye.z-wreck.z;
+ if(x<=2.52 && y>=-.1 && y<=2.85)return true;
+ if(Math.abs(z)<3.75)return false;
+ const plane=z>0?3.75:-3.75;
+ // Largest interpolation fraction towards any corner gives the smallest
+ // lateral displacement from the portal and the widest possible opening.
+ const t=(plane-z)/((z>0?2.4:1.6)-z);
+ const minX=x*(1-t)-.5*t;
+ return minX<=2.32 && y*(1-t)+.65*t<=2.65 && y*(1-t)+1.26*t>=.08;
+}
+
+interface Tile{room?:DiveNode;root:THREE.Group;floor:THREE.Mesh;nodes:DiveNode[];meshes:Map<string,THREE.Mesh>;}
 export function seabedGeometry(seed:number,tx:number,tz:number,segments:number){
  const g=new THREE.PlaneGeometry(64,64,segments,segments).rotateX(-Math.PI/2).translate(32,0,32),p=g.getAttribute('position');
  for(let i=0;i<p.count;i++)p.setY(i,seabedHeight(tx*64+p.getX(i),tz*64+p.getZ(i),seed));
@@ -51,17 +65,29 @@ export class DiveWorld{
    if(this.wet)view.occluded+=this.tiles.size;
    return;
   }
+  // Only nearby solid side walls participate. Open ends never write depth.
+  for(const {room} of this.tiles.values()){
+   if(!room || (room.x-view.eye.x)**2+(room.z-view.eye.z)**2>24**2)continue;
+   for(let side=-1;side<=1;side+=2){
+    const x=room.x+side*2.3;
+    view.depth.wall(x,room.z-3.78,x,room.z+3.78,room.y+.07,room.y+2.53);
+   }
+  }
   for(const t of this.tiles.values()){
    const base=t.root.position;
    t.root.visible=view.visible(base.x+32,-10,base.z+32,48);
    if(!t.root.visible)continue;
    for(const child of t.root.children){
     if(!(child instanceof THREE.Mesh))continue;
+    if(child.geometry===this.rareChest && t.room && !throughWreckPortal(view.eye,t.room)){
+     child.visible=false;
+     view.portalSkips++;view.occluded++;continue;
+    }
     const bounds=child instanceof THREE.InstancedMesh?child:child.geometry;
     if(!bounds.boundingSphere)bounds.computeBoundingSphere();
     const b=bounds.boundingSphere!;
     child.visible=view.visible(base.x+child.position.x+b.center.x,child.position.y+b.center.y,
-      base.z+child.position.z+b.center.z,b.radius);
+      base.z+child.position.z+b.center.z,b.radius,false,child.geometry===this.rock||child.geometry===this.algae);
    }
   }
  }
@@ -69,13 +95,14 @@ export class DiveWorld{
   const root=new THREE.Group();root.position.set(tx*64,0,tz*64);
   const floor=new THREE.Mesh(seabedGeometry(this.seed,tx,tz,this.low?12:20),this.floorMat);root.add(floor);
   const nodes=diveNodes(this.seed,tx,tz),meshes=new Map<string,THREE.Mesh>();
+  let room:DiveNode|undefined;
   for(const n of nodes){
-   if(n.kind==='destroco'&&hasWreckRoom(this.seed,n)){const hull=new THREE.Mesh(this.hull,this.mats.destroco);hull.position.set(n.x-root.position.x,n.y,n.z-root.position.z);root.add(hull);}
+   if(n.kind==='destroco'&&hasWreckRoom(this.seed,n)){room=n;const hull=new THREE.Mesh(this.hull,this.mats.destroco);hull.position.set(n.x-root.position.x,n.y,n.z-root.position.z);root.add(hull);}
    if(this.used.has(n.id))continue;
    const m=new THREE.Mesh(n.kind==='alga'?this.algae:n.kind==='minerio'?this.rock:n.kind==='bau_raro'?this.rareChest:this.wreck,n.kind==='bau_raro'?this.rareMat:this.mats[n.kind]);m.position.set(n.x-root.position.x,n.y+(n.kind==='minerio'?.24:0),n.z-root.position.z);root.add(m);meshes.set(n.id,m);}
   const count=this.low?8:18,corals=new THREE.InstancedMesh(this.coral,this.coralMat,count);
   for(let i=0;i<count;i++){const x=4+(i*17.73)%56,z=4+(i*23.27)%56;this.dummy.position.set(x,seabedHeight(root.position.x+x,root.position.z+z,this.seed),z);this.dummy.rotation.set(0,i*2.1,0);this.dummy.scale.setScalar(.6+i%4*.15);this.dummy.updateMatrix();corals.setMatrixAt(i,this.dummy.matrix);}
-  corals.instanceMatrix.needsUpdate=true;corals.computeBoundingSphere();root.add(corals);this.group.add(root);return {root,floor,nodes,meshes};
+  corals.instanceMatrix.needsUpdate=true;corals.computeBoundingSphere();root.add(corals);this.group.add(root);return {room,root,floor,nodes,meshes};
  }
  blocksMovement(x:number,z:number,y:number,fromX:number,fromZ:number):boolean{
   for(const t of this.tiles.values())for(const n of t.nodes)if(n.kind==='destroco'&&hasWreckRoom(this.seed,n)&&wreckWall(x,z,y,n)&&!wreckWall(fromX,fromZ,y,n))return true;

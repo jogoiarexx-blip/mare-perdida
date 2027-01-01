@@ -152,6 +152,9 @@ export class OceanRenderer {
     };
     this.mesh = new THREE.Mesh(this.geometry, this.material);
     this.mesh.receiveShadow = true;
+    // Draw opaque boats and land before shading the ocean. Keep both
+    // faces at the water line, where the viewer can see under a crest.
+    this.mesh.renderOrder=5;
     // A superfície se desloca na GPU; sua AABB em CPU permanece plana.
     this.geometry.computeBoundingSphere();
     if (this.geometry.boundingSphere) this.geometry.boundingSphere.radius += 2;

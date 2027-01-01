@@ -446,11 +446,12 @@ export class Game {
       onRender: (_alpha, frameDt) => this.render(frameDt),
     });
     this.loop.paused = true;
-    this.loop.start();
+    this.hud.setTitleScreen(true);
 
     const saved = await this.store.loadLatestValid();
     this.modals.showMainMenu({
       hasSave: Boolean(saved),
+      saveDay:saved?.data.clock.dayCount,
       getOptions:()=>this.options,
       onOptionsChanged:opts=>this.applyOptions(opts),
       onContinue: () => {
@@ -605,6 +606,8 @@ export class Game {
 
   private startPlay(): void {
     this.started = true;
+    this.hud.setTitleScreen(false);
+    this.loop.start();
     this.sfx.startAmbience();
     this.loop.paused = false;
     this.modals.closeAll();
@@ -936,7 +939,8 @@ export class Game {
   }
 
   private render(frameDt: number): void {
-    const idle=!this.started||this.loop.paused;
+    if(!this.started)return; // The opaque title screen covers the entire 3D scene.
+    const idle=this.loop.paused;
     this.sfx.updateAmbience(this.weather.stormFactor,this.player.underwater,idle);
     const safeDt=Math.min(.1,frameDt);
     this.hudElapsed+=safeDt;
@@ -972,7 +976,6 @@ export class Game {
     if(lamp){this.raftRenderer.localToWorld(lamp.gx,1.35,lamp.gz,this.navLamp.position);this.navLamp.target.position.copy(this.navLamp.position).add(this.handPosition.set(-Math.sin(this.raftRenderer.heading)*25,-1,-Math.cos(this.raftRenderer.heading)*25));}
     if (this.started && !this.modals.isOpen()) this.updateBuildGhost();
     else this.raftRenderer.hideGhost();
-    this.ambient.update(this.camera.position.x,this.camera.position.z,this.camera.position.y,this.clock.elapsedSeconds,this.weather.stormFactor,this.options.quality==='baixo');
     if(this.renderOrigin.update(this.camera.position.x,this.camera.position.z))this.renderer.shadowMap.needsUpdate=true;
     const waterLine=getWaveHeight(this.camera.position.x,this.camera.position.z,this.clock.elapsedSeconds,this.weather.stormFactor);
     const submerged=this.camera.position.y<waterLine-.04;
@@ -982,11 +985,14 @@ export class Game {
     const eye=this.camera.position;
     const horizon=this.weather.horizon;
     const view=this.visibility;
-    view.begin(this.camera,submerged?this.diveFog.density:fog instanceof THREE.FogExp2?fog.density:0);
+    view.begin(this.camera,submerged?this.diveFog.density:fog instanceof THREE.FogExp2?fog.density:0,this.canvas.height,low);
+    view.setShadowLight(this.weather.sunLight,low);
     const island=this.chunks.prepareView(view,eye,this.options.shadows);
-    if(!submerged)view.land=island;
-    this.sector.prepareView(view,this.options.shadows);
+    if(!submerged&&island)view.addIsland(island);
     this.dive.prepareView(view,eye.y<waterLine+.2,this.clock.elapsedSeconds);
+    this.sector.prepareView(view,this.options.shadows);
+    this.landmarks.prepareView(view,this.options.shadows);
+    this.ambient.update(eye.x,eye.z,eye.y,this.clock.elapsedSeconds,this.weather.stormFactor,low,view);
     this.skyDome.update(eye,this.clock.elapsedSeconds,this.weather.sunLight,horizon,
       this.weather.daylight,this.weather.stormFactor,this.weather.weather==='neblina',submerged);
     this.ocean.update(eye.x,eye.z,this.clock.elapsedSeconds,this.weather.stormFactor,
@@ -997,7 +1003,7 @@ export class Game {
       this.perfElapsed=0;
       const s=this.perf.snapshot(),info=this.renderer.info;
       const heap=(performance as Performance&{memory?:{usedJSHeapSize:number}}).memory?.usedJSHeapSize;
-      this.hud.updatePerformance([idle?'Pausado':s.fps+' FPS · p95 '+s.p95ms.toFixed(1)+' ms', 'Draw calls '+info.render.calls+' · '+info.render.triangles.toLocaleString('pt-BR')+' tris', 'Fora da vista '+view.outside+' · oclusão '+view.occluded, 'Geometrias '+info.memory.geometries+' · texturas '+info.memory.textures, 'Chunks '+this.chunks.loadedCount+' · fila '+this.chunks.pendingCount+' · ilhas visíveis '+this.chunks.visibleIslandCount, 'Worker '+(this.chunks.workerActive?'ativo':'local')+' · DPR '+this.resolution.scale.toFixed(2), 'Origem '+this.renderOrigin.x+','+this.renderOrigin.z+' · '+this.renderOrigin.shifts+' ajustes', 'Fauna ativa '+this.fauna.activeCount+' · predadores '+this.predators.activeCount+' · tiles '+this.dive.loadedCount, 'Quadros >33 ms: '+s.longFrames+(heap!==undefined?' · Heap JS '+Math.round(heap/1048576)+' MB':'')]);
+      this.hud.updatePerformance([idle?'Pausado':s.fps+' FPS · p95 '+s.p95ms.toFixed(1)+' ms', 'Draw calls '+info.render.calls+' · '+info.render.triangles.toLocaleString('pt-BR')+' tris', 'Fora da vista '+view.outside+' · pequenos '+view.small+' · sombras '+view.shadowSkips, 'Oclusão '+view.occluded+' · Hi-Z '+view.depthSkips+' · portais '+view.portalSkips, 'Geometrias '+info.memory.geometries+' · texturas '+info.memory.textures, 'Chunks '+this.chunks.loadedCount+' · fila '+this.chunks.pendingCount+' · ilhas visíveis '+this.chunks.visibleIslandCount, 'Worker '+(this.chunks.workerActive?'ativo':'local')+' · DPR '+this.resolution.scale.toFixed(2), 'Origem '+this.renderOrigin.x+','+this.renderOrigin.z+' · '+this.renderOrigin.shifts+' ajustes', 'Fauna ativa '+this.fauna.activeCount+' · predadores '+this.predators.activeCount+' · tiles '+this.dive.loadedCount, 'Quadros >33 ms: '+s.longFrames+(heap!==undefined?' · Heap JS '+Math.round(heap/1048576)+' MB':'')]);
     }
 
     if (this.started && this.hudElapsed >= (this.buildRecipe ? .08 : .10)) {

@@ -365,6 +365,8 @@ body,
 }
 
 .recipe-row {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 94px;
   display: flex;
   justify-content: space-between;
   align-items: center;

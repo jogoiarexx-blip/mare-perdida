@@ -1,3 +1,4 @@
+import type {Visibility} from '../render/Visibility';
 import * as THREE from 'three';
 import { SeededRng } from '../core/SeededRng';
 import { combine } from '../render/DetailGeometry';
@@ -189,6 +190,15 @@ export class MaritimeLandmarkManager {
         this.group.remove(entry.mesh);
         this.loaded.delete(key);
       }
+    }
+  }
+
+  prepareView(view:Visibility,shadows:boolean){
+    for(const {mesh} of this.loaded.values()){
+      const p=mesh.position;
+      const r=11; // tallest lighthouse and all ship rotations
+      mesh.castShadow=shadows && view.castsOnSea(p,r);
+      mesh.visible=mesh.castShadow || view.visible(p.x,p.y,p.z,r,true);
     }
   }
 

@@ -1,3 +1,4 @@
+import type { Visibility } from '../render/Visibility';
 import * as THREE from 'three';
 import { combine } from '../render/DetailGeometry';
 import { getWaveHeight } from './Ocean';
@@ -65,59 +66,72 @@ export class MarineAmbient {
     this.rain=new THREE.LineSegments(rainGeo,new THREE.LineBasicMaterial({color:0xa9d0e3,transparent:true,opacity:.32,depthWrite:false}));
     this.rain.frustumCulled=false; this.rain.visible=false; scene.add(this.rain);
   }
-  update(x:number,z:number,y:number,t:number,storm:number,low:boolean) {
+  update(x:number,z:number,y:number,t:number,storm:number,low:boolean,view?:Visibility) {
     const budget=ambientBudget(low);
     // A água é opaca: cardumes são úteis durante o mergulho, sem desenhar peixes ocultos acima dela.
     this.fish.position.set(x,0,z);
     this.rain.position.set(x,y,z);
-    this.fish.visible=y < getWaveHeight(x,z,t,storm)+.08;
+    const wet=y < getWaveHeight(x,z,t,storm)+.08;
+    this.fish.visible=wet;
     if(this.fish.visible){
-      this.fish.count=Math.min(budget.fish,this.maxFish);
-      for(let i=0;i<this.fish.count;i++){
+      this.fish.count=0;
+      const count=Math.min(budget.fish,this.maxFish);
+      for(let i=0;i<count;i++){
         const school=Math.floor(i/6), a=t*.36+school*2.1+i*.32;
         const r=3.5+school*2+i%3*.38;
         const fx=x+Math.cos(a)*r, fz=z+Math.sin(a)*r;
-        this.dummy.position.set(fx-x,getWaveHeight(fx,fz,t,storm)-.65-school*.25-Math.sin(i)*.16,fz-z);
+        const fy=getWaveHeight(fx,fz,t,storm)-.65-school*.25-Math.sin(i)*.16;
+        if(view && !view.visible(fx,fy,fz,.53,false,true))continue;
+        this.dummy.position.set(fx-x,fy,fz-z);
         this.dummy.rotation.set(0,-a-Math.PI/2,0);
         this.dummy.scale.setScalar(.8+(i%4)*.12);
-        this.dummy.updateMatrix(); this.fish.setMatrixAt(i,this.dummy.matrix);
+        this.dummy.updateMatrix(); this.fish.setMatrixAt(this.fish.count++,this.dummy.matrix);
       }
-      this.fish.instanceMatrix.needsUpdate=true;
+      this.fish.visible=this.fish.count>0;
+      if(this.fish.visible)this.fish.instanceMatrix.needsUpdate=true;
     }
     // Fauna decorativa de superfície: golfinhos saltando e tartarugas próximas (sem simular entidades distantes)
-    this.dolphins.visible = !low && !this.fish.visible && storm < 0.7;
+    this.dolphins.visible = !low && !wet && storm < 0.7;
     if (this.dolphins.visible) {
       this.dolphins.position.set(x, 0, z);
+      this.dolphins.count=0;
       for (let i = 0; i < 3; i++) {
         const a = t * 0.22 + i * 0.45;
         const r = 24 + i * 2.5;
         const dx = Math.cos(a) * r;
         const dz = Math.sin(a) * r;
         const arc = Math.sin(t * 2.1 + i * 1.3);
-        this.dummy.position.set(dx, getWaveHeight(x + dx, z + dz, t, storm) + (arc > 0 ? arc * 1.15 : -0.35), dz);
+        const dy=getWaveHeight(x + dx, z + dz, t, storm) + (arc > 0 ? arc * 1.15 : -0.35);
+        if(view && !view.visible(x+dx,dy,z+dz,1.2,true,true))continue;
+        this.dummy.position.set(dx,dy,dz);
         this.dummy.rotation.set(-Math.cos(t * 2.1 + i * 1.3) * 0.55, -a, 0);
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
-        this.dolphins.setMatrixAt(i, this.dummy.matrix);
+        this.dolphins.setMatrixAt(this.dolphins.count++, this.dummy.matrix);
       }
-      this.dolphins.instanceMatrix.needsUpdate = true;
+      this.dolphins.visible=this.dolphins.count>0;
+      if(this.dolphins.visible)this.dolphins.instanceMatrix.needsUpdate = true;
     }
 
-    this.turtles.visible = this.fish.visible || storm < 0.45;
+    this.turtles.visible = wet || storm < 0.45;
     if (this.turtles.visible) {
       this.turtles.position.set(x, 0, z);
+      this.turtles.count=0;
       for (let i = 0; i < 2; i++) {
         const a = -t * 0.14 + i * 2.6;
         const r = 11 + i * 5;
         const tx = Math.cos(a) * r;
         const tz = Math.sin(a) * r;
-        this.dummy.position.set(tx, getWaveHeight(x + tx, z + tz, t, storm) - (this.fish.visible ? 1.1 : 0.12), tz);
+        const ty=getWaveHeight(x+tx,z+tz,t,storm)-(wet?1.1:.12);
+        if(view && !view.visible(x+tx,ty,z+tz,.66,true,true))continue;
+        this.dummy.position.set(tx,ty,tz);
         this.dummy.rotation.set(0, -a, 0);
         this.dummy.scale.setScalar(0.95 + i * 0.15);
         this.dummy.updateMatrix();
-        this.turtles.setMatrixAt(i, this.dummy.matrix);
+        this.turtles.setMatrixAt(this.turtles.count++, this.dummy.matrix);
       }
-      this.turtles.instanceMatrix.needsUpdate = true;
+      this.turtles.visible=this.turtles.count>0;
+      if(this.turtles.visible)this.turtles.instanceMatrix.needsUpdate = true;
     }
 
     const whaleCycle = (t % 42) / 42;
@@ -131,7 +145,7 @@ export class MarineAmbient {
       this.whale.rotation.set(-Math.cos((whaleCycle / 0.35) * Math.PI) * 0.25, wa + Math.PI / 2, 0);
     }
 
-    this.rain.visible=storm>.04&&!this.fish.visible;
+    this.rain.visible=storm>.04&&!wet;
     if(this.rain.visible){
       const count=Math.min(budget.rain,this.maxRain,Math.ceil(this.maxRain*Math.min(1,storm/.45)));
       this.rain.geometry.setDrawRange(0,count*2);

@@ -20,6 +20,8 @@ export class WaterEffects {
   private foamTimer=0;private bubbleTimer=0;private swimTimer=0;private serial=0;
   private wasWet=false;private initialized=false;
   constructor(scene:THREE.Scene){
+    // The transparent rings are flat. No back-to-front two-pass draw needed.
+    this.foam.material.forceSinglePass=true;
     this.foam.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.foam.frustumCulled=false;this.foam.count=0;
     this.root.add(this.foam,this.splash,this.bubbles);scene.add(this.root);

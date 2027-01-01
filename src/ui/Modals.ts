@@ -1,3 +1,4 @@
+import {createMainMenu} from './MainMenu';
 import type {PeerLink} from '../net/PeerLink';
 import { ITEMS } from '../data/items';
 import { gameIcon } from './Icons';
@@ -83,6 +84,7 @@ export class Modals {
 
   showMainMenu(params: {
     hasSave: boolean;
+    saveDay?: number;
     getOptions:()=>GameOptions;
     onOptionsChanged:(options:GameOptions)=>void;
     onContinue: () => void;
@@ -91,33 +93,7 @@ export class Modals {
     onPeerPlay?: (link:PeerLink)=>void;
   }): void {
     this.menuBackdrop.classList.remove('hidden');
-    this.menuBackdrop.innerHTML = `
-      <div class="modal-card" style="max-width:520px;text-align:center;">
-        <h1 style="margin:0;color:var(--accent);">MARÉ PERDIDA</h1>
-        <div style="color:var(--muted);margin-bottom:8px;">O Último Horizonte — Capítulo 1: Mar dos Destroços</div>
-        <p style="font-size:0.9em;line-height:1.45;text-align:left;margin:4px 0 10px;">
-          Ano 2089. Construa sua jangada, colete destroços com o gancho, purifique água,
-          sintonize o sinal de Lia no rádio e enfrente Mandíbula Branca.
-        </p>
-        ${params.hasSave ? '<button class="btn primary" id="mm-continue">Continuar Mundo Salvo</button>' : ''}
-        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button class="btn ${params.hasSave ? '' : 'primary'}" id="mm-new-normal">Novo Mundo (Normal)</button>
-          <button class="btn" id="mm-new-story">Novo Mundo (História)</button>
-          <button class="btn" id="mm-new-hard">Novo Mundo (Difícil)</button>
-        </div>
-        <div style="display:flex;gap:8px;justify-content:center;margin-top:6px;">
-          <label class="btn" style="cursor:pointer;">
-            Importar Save (.json)
-            <input type="file" id="mm-import" accept=".json,application/json" style="display:none;" />
-          </label>
-        </div>
-        <button class="btn" id="mm-p2p">Sala P2P</button>
-        <button class="btn" id="mm-options">Opções</button>
-        <div style="font-size:0.8em;color:var(--muted);margin-top:8px;">
-          Controles: WASD andar · Espaço pular/nadar · Click/F usar ferramenta · E interagir · B construir · I mochila · J diário · V 1ª/3ª pessoa
-        </div>
-      </div>
-    `;
+    createMainMenu(this.menuBackdrop,params.hasSave,params.saveDay);
     this.menuBackdrop.querySelector('#mm-options')?.addEventListener('click',()=>{
       this.mainSettingsOpen=true;this.menuBackdrop.classList.add('hidden');this.modalBackdrop.classList.remove('hidden');
       this.modalBackdrop.innerHTML=`<div class="modal-card settings-card"><header class="settings-header"><div><small>MARÉ PERDIDA</small><h2>Opções</h2></div><button type="button" class="btn" id="mm-options-back">${gameIcon('close')} Voltar [Esc]</button></header><div id="main-settings-body"></div></div>`;
@@ -172,6 +148,7 @@ export class Modals {
     canSaveCoop?: boolean;
   }): void {
     this.menuBackdrop.classList.remove('hidden');
+    this.menuBackdrop.classList.remove('mare-menu-v2');
     const saveButtons = !params.onLeavePeer
       ? '<button class="btn" id="pm-save">Salvar Agora (Slot A/B)</button><button class="btn" id="pm-export">Exportar Save (.json)</button><button class="btn" id="pm-opts">Opções e Acessibilidade</button>'
       : params.canSaveCoop

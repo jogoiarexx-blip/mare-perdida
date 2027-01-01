@@ -306,8 +306,9 @@ export class SectorManager {
       const mesh=f.mesh;
       if(!(mesh instanceof THREE.Mesh))continue;
       const p=mesh.position;
-      const cast=shadows && mesh.castShadow;
-      if(!cast && !view.visible(p.x,p.y,p.z,.85,true))continue;
+      const radius=f.kind==='madeira'?.52:f.kind==='folha'?.46:f.kind==='plastico'?.42:.85;
+      const cast=shadows && mesh.castShadow && view.castsOnSea(p,radius);
+      if(!cast && !view.visible(p.x,p.y,p.z,radius,true,true))continue;
       const groups=cast?this.casters:this.batches;
       let batch=groups.get(mesh.geometry);
       if(!batch){
@@ -328,7 +329,12 @@ export class SectorManager {
     this.finishBatches(this.casters,x,z);
     for(const poi of this.pois){
       const p=poi.mesh.position;
-      poi.mesh.visible=(shadows && poi.id==='destrocos_radio') || view.visible(p.x,p.y+1.4,p.z,4,true);
+      const cast=shadows && poi.id==='destrocos_radio' && view.castsOnSea(p,5);
+      if(poi.id==='destrocos_radio'){
+        poi.mesh.children[0].castShadow=cast;
+        if(this.wreckDetails)this.wreckDetails.children[0].castShadow=cast;
+      }
+      poi.mesh.visible=cast || view.visible(p.x,p.y+1.4,p.z,4,true);
     }
   }
 

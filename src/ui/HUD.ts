@@ -32,6 +32,7 @@ export class HUD {
   private mapVisible=false;
   private performanceEl:HTMLElement;
   private performanceVisible=false;
+  setTitleScreen(active:boolean){this.root.inert=active;}
   isPerformanceVisible(){return this.performanceVisible;}
   togglePerformance(){this.performanceVisible=!this.performanceVisible;this.performanceEl.classList.toggle('hidden',!this.performanceVisible);}
   updatePerformance(lines:string[]){const content=lines.join('\n');if(this.performanceEl.textContent!==content)this.performanceEl.textContent=content;}

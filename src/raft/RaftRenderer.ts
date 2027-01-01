@@ -142,7 +142,7 @@ export class RaftRenderer {
     const g = new THREE.Group();
     const metalMat = new THREE.MeshStandardMaterial({ color: 0x8a9aa8, metalness: 0.45, roughness: 0.45 });
     const woodMat = new THREE.MeshStandardMaterial({ color: 0x996c42, roughness: 0.88, map:this.woodTexture });
-    const clothMat = new THREE.MeshStandardMaterial({ color: 0xf0ead6, roughness: 0.9, side: THREE.DoubleSide });
+    const clothMat = new THREE.MeshStandardMaterial({ color: 0xf0ead6, roughness: 0.9, side: mod.kind==='vela'?THREE.DoubleSide:THREE.FrontSide });
 
     switch (mod.kind) {
       case 'purificador': {

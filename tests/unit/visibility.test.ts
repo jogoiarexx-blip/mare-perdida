@@ -2,7 +2,7 @@ import {describe,it,expect} from 'vitest';
 import * as THREE from 'three';
 import {behindIsland,Visibility} from '../../src/render/Visibility';
 import {islandForChunk} from '../../src/world/ChunkLayout';
-import {DiveWorld} from '../../src/world/DiveWorld';
+import {DiveWorld,throughWreckPortal} from '../../src/world/DiveWorld';
 import {diveNodes} from '../../src/world/DiveLayout';
 import {SectorManager} from '../../src/world/SectorManager';
 import {OceanRenderer} from '../../src/world/Ocean';
@@ -77,6 +77,58 @@ describe('Visibilidade e custo da cena marítima',()=>{
     expect(batch.visible).toBe(true);
     expect(batch.count).toBe(33);
     sector.dispose();
+  });
+
+  it('respeita a cobertura integral e limpa todos os níveis de Hi-Z a cada quadro',()=>{
+    const camera=new THREE.PerspectiveCamera(90,2,.1,240),view=new Visibility();
+    view.begin(camera,.01);
+    view.depth.wall(-9,-5,9,-5,-4.8,4.8);
+    expect(view.visible(0,0,-20,.2)).toBe(false);
+    expect(view.visible(0,0,-20,3)).toBe(false);
+    expect(view.visible(0,0,-20,5)).toBe(false);
+    expect(view.depthSkips).toBe(3);
+    expect(view.visible(0,0,-4,.5)).toBe(true);
+    expect(view.visible(0,0,-6,1.2)).toBe(true);
+    expect(view.visible(0,18,-20,2)).toBe(true);
+    view.begin(camera,.01);
+    expect(view.visible(0,0,-20,5)).toBe(true);
+    view.depth.wall(-1,1,1,-1,-1,1);
+    expect(view.visible(0,0,-20,.2)).toBe(true);
+  });
+
+  it('preserva as duas entradas do naufrágio e o interior',()=>{
+    const room={x:100,y:-7,z:-20};
+    for(const sign of [-1,1]){
+      expect(throughWreckPortal(new THREE.Vector3(100,-6,-20+sign*9),room)).toBe(true);
+      expect(throughWreckPortal(new THREE.Vector3(100+sign*6,-6,-20),room)).toBe(false);
+    }
+    expect(throughWreckPortal(new THREE.Vector3(100,-6,-19),room)).toBe(true);
+    expect(throughWreckPortal(new THREE.Vector3(100,-2,-19),room)).toBe(false);
+  });
+
+  it('descarta detalhes por pixels e restaura ao aproximar ou usar zoom',()=>{
+    const camera=new THREE.PerspectiveCamera(75,1,.1,240),view=new Visibility();
+    view.begin(camera,.01,340,true);
+    expect(view.visible(0,0,-80,.4,false,true)).toBe(false);
+    expect(view.small).toBe(1);
+    expect(view.visible(0,0,-80,.4)).toBe(true);
+    expect(view.visible(0,0,-5,.4,false,true)).toBe(true);
+    camera.fov=20;
+    camera.updateProjectionMatrix();
+    view.begin(camera,.01,340,true);
+    expect(view.visible(0,0,-80,.4,false,true)).toBe(true);
+  });
+
+  it('mantém sombras que entram na tela e exclui as distantes',()=>{
+    const camera=new THREE.PerspectiveCamera(60,1,.1,240),view=new Visibility();
+    const sun=new THREE.DirectionalLight();
+    sun.position.set(10,10,0);
+    view.begin(camera,.01,720);
+    view.setShadowLight(sun,false);
+    expect(view.castsOnSea(new THREE.Vector3(7,2,-10),.5)).toBe(true);
+    expect(view.castsOnSea(new THREE.Vector3(0,0,16),.5)).toBe(false);
+    expect(view.castsOnSea(new THREE.Vector3(0,0,-40),.5)).toBe(false);
+    expect(view.shadowSkips).toBe(2);
   });
 
   it('mantém o horizonte e compartilha a textura ao trocar de perfil',()=>{
