@@ -57,7 +57,8 @@ export function minimapSvg(
   yaw:number,
   radar=false,
   partner?:{x:number;z:number}|null,
-  markers:ReadonlyArray<{owner:'host'|'guest';x:number;z:number}>=[],archipelago=false
+  markers:ReadonlyArray<{owner:'host'|'guest';x:number;z:number}>=[],archipelago=false,
+  site?:{x:number;z:number}
 ):string{
   const {cx,cz}=chunkAt(x,z),size=40;
   const originX=(cx-1)*CHUNK_SIZE,originZ=(cz-1)*CHUNK_SIZE;
@@ -87,6 +88,12 @@ export function minimapSvg(
   if(partner){
     const ppx=px(partner.x),ppy=py(partner.z);
     if(ppx>=0&&ppx<=120&&ppy>=0&&ppy<=120)content+='<circle cx="'+ppx.toFixed(1)+'" cy="'+ppy.toFixed(1)+'" r="2.8" fill="#61e8ff" stroke="#102534" stroke-width=".7"/>';
+  }
+  if(site){
+    // Interseção do raio jogador → destino com a borda interna do minimapa.
+    const x0=px(x),z0=py(z),dx=px(site.x)-x0,dz=py(site.z)-z0;
+    const t=Math.min(1,dx?(dx>0?114-x0:6-x0)/dx:1,dz?(dz>0?114-z0:6-z0)/dz:1);
+    content+='<path d="M0 -5 4 0 0 5 -4 0Z" fill="#ffdb68" stroke="#472e17" stroke-width="1.2" transform="translate('+(x0+t*dx).toFixed(1)+' '+(z0+t*dz).toFixed(1)+')"><title>Rota do Farol</title></path>';
   }
   content+='<path d="M0 -5 3 4 0 2 -3 4Z" fill="#f2faff" stroke="#122d3b" stroke-width=".6" transform="translate('+px(x).toFixed(1)+' '+py(z).toFixed(1)+') rotate('+headingDegrees(yaw).toFixed(0)+')"/>';
   return '<svg viewBox="0 0 120 120" role="img" aria-label="Minimapa dos setores explorados">'+content+'<text x="112" y="10" fill="#fff" font-size="8" text-anchor="middle">N</text></svg><small>'+discovery.count+' setores descobertos</small>';

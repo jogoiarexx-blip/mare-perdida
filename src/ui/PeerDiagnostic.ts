@@ -6,7 +6,10 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
   dialog.setAttribute('aria-labelledby', 'p2p-title');
   dialog.innerHTML = `
     <h2 id="p2p-title">Sala P2P — Maré Perdida</h2>
-    <p>Gere um convite e envie a alguém de confiança. No outro navegador, cole o convite e gere uma resposta. Cole a resposta no primeiro navegador para conectar.</p>
+    <p><b>1 · Anfitrião</b> Gere o convite e envie a alguém de confiança.<br>
+    <b>2 · Convidado</b> Cole o convite, gere a resposta e envie de volta.<br>
+    <b>3 · Anfitrião</b> Cole e aplique a resposta. Quando conectar, os dois podem entrar.</p>
+    <p style="color:#ffda95;font-size:.9em">◆ Rota do Farol · Os dois podem seguir as pistas. O anfitrião guarda o progresso da dupla.</p>
     <p style="font-size:0.85em;color:var(--muted);">Conexão P2P direta (STUN) sem servidor próprio; redes móveis ou NAT restritiva podem exigir um servidor TURN opcional.</p>
     <details style="margin:6px 0;font-size:0.85em;">
       <summary style="cursor:pointer;">TURN opcional (para redes restritivas)</summary>
@@ -31,7 +34,7 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
     <div class="p2p-actions">
       <button class="btn" id="p2p-copy">Copiar código</button><button class="btn" id="p2p-paste">Colar código</button><button class="btn" id="p2p-ping" disabled>Medir latência</button>
       <button class="btn" id="p2p-disconnect">Desconectar</button>
-      <button class="btn primary" id="p2p-play" disabled>Entrar no teste 2 jogadores</button><button class="btn" id="p2p-back">Voltar ao menu</button>
+      <button class="btn primary" id="p2p-play" disabled>Entrar na partida em dupla</button><button class="btn" id="p2p-back">Voltar ao menu</button>
     </div>
     <p id="p2p-status" role="status">Aguardando convite.</p>
     <div id="p2p-health" style="padding:10px;border:1px solid #427383;border-radius:6px;font-size:.85em;line-height:1.6" aria-live="polite">Desconectado</div>
@@ -99,6 +102,7 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
         const turnUser = dialog.querySelector<HTMLInputElement>('#p2p-turn-user')?.value.trim();
         const turnCred = dialog.querySelector<HTMLInputElement>('#p2p-turn-cred')?.value.trim();
         const relayOnly = Boolean(dialog.querySelector<HTMLInputElement>('#p2p-relay-only')?.checked);
+        if(relayOnly&&!turnUrl)throw new Error('Informe o endereço TURN ou desmarque a opção de forçar relay.');
         const iceServers: RTCIceServer[] = turnUrl
           ? [{ urls: turnUrl, ...(turnUser ? { username: turnUser } : {}), ...(turnCred ? { credential: turnCred } : {}) }]
           : [];
@@ -111,7 +115,12 @@ export function openPeerDiagnostic(onBack: () => void,onPlay?:(link:PeerLink)=>v
         const code = kind === 'offer' ? await link.offer() : await link.answer(input.value);
         if (current !== operation) return;
         output.value = code;
-        if(chat.disabled)report(kind === 'offer' ? 'Envie o convite e aguarde a resposta.' : 'Envie a resposta ao navegador que criou o convite.');
+        if(chat.disabled){
+          const sdp=JSON.parse(code).sdp as string;
+          const hint=sdp.includes(' typ relay')?' · TURN disponível':
+            sdp.includes(' typ srflx')?' · Rota externa detectada':' · Apenas rede local detectada. Para outra rede, tente TURN.';
+          report((kind==='offer'?'Envie o convite e aguarde a resposta.':'Envie a resposta ao anfitrião.')+hint);
+        }
       }
     } catch (error) {
       if (current !== operation) return;

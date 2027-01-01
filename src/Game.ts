@@ -30,8 +30,11 @@ import {
   REVIVE_WINDOW_SEC,
 } from './net/CombatAuthority';
 import type { CombatState } from './net/CombatProtocol';
-import { executeExploreAction } from './net/ExploreAuthority';
-import type { MapMarker } from './net/ExploreProtocol';
+import { LIGHTHOUSE_QUESTS } from './data/quests';
+import { currentSite, lighthouseRoute, routeHint, visitSite, withinReach, type LighthouseSite } from './world/LighthouseRoute';
+import { LighthouseView } from './world/LighthouseView';
+import { executeExploreAction, type ExploreActorContext } from './net/ExploreAuthority';
+import type { ExploreAction, MapMarker } from './net/ExploreProtocol';
 import {
   applyChestView,
   openChestInventory,
@@ -206,6 +209,9 @@ export class Game {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
+  private readonly lighthouse=new LighthouseView();
+  private route:LighthouseSite[]=[];
+  private receivedQuests=false;
   private readonly greenCampaign=new GreenCampaign();
 
   private initScene(): void {
@@ -225,7 +231,7 @@ export class Game {
     this.landmarks = new MaritimeLandmarkManager(this.seed);
     this.scene.add(this.landmarks.group);
     this.scene.add(this.fauna.group);
-    this.scene.add(this.greenCampaign.group);this.greenCampaign.reset(this.seed);
+    this.scene.add(this.greenCampaign.group,this.lighthouse.group);this.greenCampaign.reset(this.seed);
     this.dive=new DiveWorld(this.seed,low,this.skyDome.noise);this.scene.add(this.dive.group,this.predators.group,this.diveLamp,this.diveLamp.target);this.diveLamp.visible=false;
     this.chunks.update(0,0,2);
     this.sector = new SectorManager(this.seed);
@@ -264,6 +270,7 @@ export class Game {
   }
 
   private resetQuestEngine(){
+    this.route=lighthouseRoute(this.seed,this.archipelago);
     this.quests.dispose();
     this.quests = new QuestEngine(this.bus, undefined, this.archipelago);
     this.bindQuestEvents();
@@ -288,7 +295,9 @@ export class Game {
 
     this.quests.setStateSnapshotProvider(() => {
       const inventoryCounts: Record<string, number> = {};
-      for (const s of this.inventory.slots) {
+      const slots=this.peerSession?.host&&this.guestInventory
+        ? [...this.inventory.slots,...this.guestInventory.slots] : this.inventory.slots;
+      for (const s of slots) {
         if (s) inventoryCounts[s.itemId] = (inventoryCounts[s.itemId] ?? 0) + s.count;
       }
       const placedModuleKinds = new Set<string>();
@@ -358,7 +367,7 @@ export class Game {
 
       if (this.modals.isOpen()) return;
       this.keys.add(e.code);
-      if(this.peerSession&&!['KeyV','F3','KeyM','KeyP','KeyJ','KeyE','KeyH','KeyB','KeyF','KeyR','KeyI',...(this.peerSession.host?['KeyX','KeyO','KeyT','KeyG']:[])].includes(e.code)&&!/^Digit[1-8]$/.test(e.code))return;
+      if(this.peerSession&&!['KeyV','F3','KeyM','KeyP','KeyJ','KeyE','KeyH','KeyB','KeyF','KeyR','KeyI',...(this.peerSession.host?['KeyX','KeyO','KeyT','KeyG','KeyK']:[])].includes(e.code)&&!/^Digit[1-8]$/.test(e.code))return;
 
       if(e.code==='F3'&&!e.repeat){e.preventDefault();this.hud.togglePerformance();}
       else if(e.code==='KeyO'&&!e.repeat){this.toggleRowing();}
@@ -372,7 +381,8 @@ export class Game {
         const mx = Math.round(this.player.position.x * 10) / 10;
         const mz = Math.round(this.player.position.z * 10) / 10;
         if (this.peerSession && !this.peerSession.host) {
-          this.peerSession.requestExplore({ kind: 'setMarker', x: mx, z: mz });
+          this.exploreAction({kind:'setMarker',x:mx,z:mz});
+          return;
         } else {
           this.mapMarkers.set(owner, { owner, x: mx, z: mz });
         }
@@ -501,6 +511,8 @@ export class Game {
   private async startPeerTest(link:PeerLink):Promise<void>{
     if(!link.presenceReady||link.sharedSeed===null)return;
     // Sessão cooperativa usa slots dedicados (coop_slot_a/b/checkpoint), isolados dos saves solo.
+    this.receivedQuests=false;
+    this.peerLedger=new IdempotencyLedger();
     this.peerSession=new PresenceSession(link,this.scene);
     this.peerSynced=link.role==='host';
     this.peerInventoryReady=link.role==='host';
@@ -525,16 +537,17 @@ export class Game {
         this.guestInventory=this.inventory.clone();
         this.saveStatus='Coop · pronto para salvar';
         void this.saveWorld('rotating');
-        this.hud.pushToast('P2P V7: novo mundo cooperativo iniciado com salvamento A/B.', 'info');
+        this.hud.pushToast('Cooperativo iniciado. Sigam o losango dourado até a mala de Iara.', 'info');
       }
     } else {
       this.startNewWorld('historia',link.sharedSeed);
       this.raftGrid.maxFoundations=COOP_FOUNDATIONS;
       this.guestInventory=null;
       this.saveStatus='Coop · gerido pelo anfitrião';
-      this.hud.pushToast('P2P V7: conectado ao anfitrião.', 'info');
+      this.hud.pushToast('Conectado ao anfitrião. O diário da dupla fica em J.', 'info');
     }
-    this.player.position.set(link.role==='host'?.15:1.05,.65,.45);
+    // O anfitrião já foi posicionado pelo save ou pelo novo mundo.
+    if(link.role==='guest')this.player.position.set(1.05,.65,.45);
     this.player.velocity.set(0,0,0);
     this.hostDowned = false;
     this.hostDownedTimer = 0;
@@ -628,7 +641,7 @@ export class Game {
     this.sfx.startAmbience();
     this.loop.paused = false;
     this.modals.closeAll();
-    this.quests.reconcileUnlockedQuests();
+    if(!this.peerSession||this.peerSession.host)this.quests.reconcileUnlockedQuests();
   }
 
   private fixedUpdate(dt: number): void {
@@ -638,7 +651,10 @@ export class Game {
     this.dive.update(this.player.position.x,this.player.position.z,this.player.inWater);
     this.discovery.visit(this.player.position.x,this.player.position.z);
     const m06=this.quests.states.get('M06');
-    if(m06?.status==='ACTIVE'&&!m06.progress.m06_anchor&&anchoredNearGreenIsland(this.seed,this.raftRenderer.x,this.raftRenderer.z,this.raftGrid.isAnchorDropped()))this.bus.emit('landmarkReached',{landmarkId:'green_anchor'});
+    if((!this.peerSession||this.peerSession.host)&&m06?.status==='ACTIVE'&&!m06.progress.m06_anchor&&anchoredNearGreenIsland(this.seed,this.raftRenderer.x,this.raftRenderer.z,this.raftGrid.isAnchorDropped()))this.bus.emit('landmarkReached',{landmarkId:'green_anchor'});
+    const finished=this.quests.states.get('F05')?.status==='COMPLETED';
+    this.lighthouse.update(finished?this.route.at(-1):currentSite(this.route,this.quests),finished,
+      this.player.position.x,this.player.position.z,this.clock.elapsedSeconds);
     this.greenCampaign.update(this.seed,this.player.position.x,this.player.position.z,this.greenTarget());
     const peer=this.peerSession;
     if(peer&&!peer.host){
@@ -696,6 +712,8 @@ export class Game {
         );
       }
       const explore = peer.takeExploreState();
+      const notice=peer.takeExploreNotice();
+      if(notice)this.hud.pushToast(notice,'warn');
       if (explore) {
         // O convite muda a cada conexão. O anfitrião pode ter restaurado outro mundo.
         const world=explore.world;
@@ -720,10 +738,19 @@ export class Game {
         this.buoyInspected = explore.lootedPois.includes('boia_vermelha');
         this.mapMarkers.clear();
         for (const m of explore.markers) this.mapMarkers.set(m.owner, m);
+        const before=this.quests.serialize();
         this.quests.restore(explore.quests);
-        if (!explore.ok && explore.reason) {
-          this.hud.pushToast(explore.reason, 'warn');
+        if(this.receivedQuests){
+          for(const q of LIGHTHOUSE_QUESTS){
+            if(before.states[q.id]?.status!=='COMPLETED'&&this.quests.states.get(q.id)?.status==='COMPLETED'){
+              this.hud.pushToast('Missão da dupla concluída · '+q.title,'success');
+              this.sfx.playRadio();
+              if(q.dialogueOnComplete)this.hud.enqueueDialogue(q.dialogueOnComplete.speaker,q.dialogueOnComplete.lines);
+            }
+          }
         }
+        this.receivedQuests=true;
+        if(JSON.stringify(before.states)!==JSON.stringify(explore.quests.states))this.modals.refreshIfOpen(this.buildPanelContext());
       }
     }
     this.clock.advance(dt);
@@ -750,8 +777,11 @@ export class Game {
         if(!this.peerSynced){this.peerSynced=true;this.raftRenderer.updateTransform(this.clock.elapsedSeconds,this.weather.stormFactor);this.player.moveToRaftSafe(this.raftRenderer,this.raftGrid);}
       }
     }else if(steering){
-      const power=motor?motorStep(prevHeading,steerX,steerY,this.raftGrid.isAnchorDropped(),dt,buoyancy.speedMultiplier,motor.fuel??0):null;
-      const nav=power??(this.rowing?paddleStep(prevHeading,steerX,steerY,this.raftGrid.isAnchorDropped(),dt,buoyancy.speedMultiplier):helmStep(prevHeading,steerX,steerY,this.raftGrid.hasActiveSail(),this.raftGrid.isAnchorDropped(),dt,buoyancy.speedMultiplier));
+      const routes=this.quests.unlocks.has('rotas_do_farol');
+      const rowingSpeed=buoyancy.speedMultiplier*(this.quests.unlocks.has('remo_de_travessia')?1.25:1);
+      const sailingSpeed=buoyancy.speedMultiplier*(routes&&(motor||this.raftGrid.hasActiveSail())?1.15:1);
+      const power=motor?motorStep(prevHeading,steerX,steerY,this.raftGrid.isAnchorDropped(),dt,sailingSpeed,motor.fuel??0):null;
+      const nav=power??(this.rowing?paddleStep(prevHeading,steerX,steerY,this.raftGrid.isAnchorDropped(),dt,rowingSpeed):helmStep(prevHeading,steerX,steerY,this.raftGrid.hasActiveSail(),this.raftGrid.isAnchorDropped(),dt,sailingSpeed));
       if(power&&motor)motor.fuel=Math.max(0,(motor.fuel??0)-power.used);
       if(this.raftCanMove(prevRaftX+nav.dx,prevRaftZ+nav.dz,nav.heading,prevRaftX,prevRaftZ,prevHeading)){
         this.raftRenderer.heading=nav.heading;this.raftRenderer.x+=nav.dx;this.raftRenderer.z+=nav.dz;
@@ -805,7 +835,7 @@ export class Game {
       (x,z,y,fromX,fromZ)=>this.chunks.blocksMovement(x,z,y,fromX,fromZ)||this.dive.blocksMovement(x,z,y,fromX,fromZ)||this.landmarks.blocksMovement(x,z,0.35),
       this.raftRenderer.heading-prevHeading,
       (x,z)=>seabedHeight(x,z,this.seed),
-      this.inventory.getItemCount('nadadeiras')>0?1.35:1
+      (this.inventory.getItemCount('nadadeiras')>0?1.35:1)*(this.quests.unlocks.has('nado_de_corrente')?1.2:1)
     );
     const pfx=this.player.position;
     const lowFx=this.options.quality!=='alto';
@@ -843,15 +873,23 @@ export class Game {
             reason = 'Inventário desatualizado. Sincronizando...';
           } else {
             if(c.action==='collect'&&remote.y>-1.5&&remote.y<3){
+              const float=this.sector.flotsam.find(f=>f.id===c.id);
               ok=collectShared(this.sector,guest,c.id,remote.x,remote.z);
+              if(ok&&float)this.buildExploreWorld().onLootCollected(float.loot,'flotsam');
               if(!ok) reason='Detrito já coletado ou mochila cheia.';
             } else if(c.action==='build'&&!remote.wet){
               const local=this.raftRenderer.worldToLocalXZ(remote.x,remote.z,this.localQuery);
               if(Math.abs(remote.y-this.raftRenderer.root.position.y)<4)ok=buildShared(this.raftGrid,guest,c,local.x,local.y);
-              if(ok)this.raftRenderer.syncWithGrid(this.raftGrid);
+              if(ok){
+                this.raftRenderer.syncWithGrid(this.raftGrid);
+                const kind=RECIPES.find(r=>r.id===c.recipe)?.placesStructure;
+                this.quests.syncFoundationCount(this.raftGrid.foundations.size);
+                if(kind)this.bus.emit('structurePlaced',{kind,gx:c.gx,gz:c.gz});
+              }
               else reason='Construção inválida ou recursos insuficientes.';
             } else if(c.action==='craft'){
               ok=craftShared(guest,c.recipe,this.raftGrid,Boolean(c.useChests));
+              if(ok)this.recordSharedCraft(c.recipe);
               if(!ok) reason='Recursos, bancada ou espaço insuficientes.';
             } else if(c.action==='move'){
               ok=guest.moveSlot(c.from,c.to);
@@ -1299,12 +1337,66 @@ export class Game {
     this.bus.emit('landmarkReached',{landmarkId:point.id});
     return true;
   }
+  private nearbySite(){
+    const point=currentSite(this.route,this.quests);
+    return point&&withinReach(point,this.player.position)?point:undefined;
+  }
+
+  private exploreAction(command:ExploreAction){
+    const peer=this.peerSession;
+    if(peer&&!peer.host){
+      if(!peer.requestExplore(command))this.hud.pushToast('Conexão indisponível ou fila cheia. Tente novamente.','warn');
+      return;
+    }
+    const result=executeExploreAction(this.buildExploreWorld(),{
+      owner:'host',position:this.player.position,inventory:this.inventory
+    },command);
+    if(result.ok)this.sfx.playPickup();
+    else if(result.reason)this.hud.pushToast(result.reason,'warn');
+  }
+
   private buildExploreWorld() {
     return {
       chunks: this.chunks,
       dive: this.dive,
       sector: this.sector,
       markers: this.mapMarkers,
+      interact:(actor:ExploreActorContext,command:Extract<ExploreAction,{kind:'green'|'station'}>)=>{
+        const {position:p,inventory}=actor;
+        if(command.kind==='green'){
+          const point=this.greenCampaign.target(this.greenTarget());
+          if(!point||point.id!==command.point||Math.hypot(p.x-point.x,p.z-point.z)>2.8||Math.abs(p.y-point.y)>2)
+            return {ok:false,reason:'Aproxime-se da etapa atual da ilha.'};
+          if(point.id==='green_stock'){
+            const loot=[{itemId:'semente_salina',count:3},{itemId:'fruta_colhida',count:2}];
+            const trial=inventory.clone();
+            if(loot.some(l=>trial.addItem(l.itemId,l.count).overflow>0))return {ok:false,reason:'Mochila cheia. Estoque preservado.'};
+            for(const item of loot){
+              inventory.addItem(item.itemId,item.count);
+              this.bus.emit('itemCollected',{...item,source:'bento'});
+            }
+          }
+          this.bus.emit('landmarkReached',{landmarkId:point.id});
+          return {ok:true};
+        }
+        const local=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);
+        const mod=nearestGridEntry(this.raftGrid.modules,local.x,local.y,2.9,m=>m.kind===command.station);
+        if(!mod||Math.abs(p.y-this.raftRenderer.root.position.y-.21)>1||
+          !this.raftGrid.getFoundation(Math.round(local.x),Math.round(local.y)))
+          return {ok:false,reason:'Aproxime-se da estação no convés.'};
+        if(command.station==='purificador'){
+          if(inventory.addItem('agua_pura',1).overflow)return {ok:false,reason:'Mochila cheia.'};
+          this.bus.emit('waterPurified',{count:1});
+        }else if(command.station==='radio'){
+          mod.active=true;
+          this.bus.emit('radioTuned',{frequency:'lia_ch1'});
+        }else this.bus.emit('playerRested',{source:'cama'});
+        return {ok:true};
+      },
+      visitLighthouse:(actor:ExploreActorContext,id:string)=>visitSite(
+        currentSite(this.route,this.quests),id,actor.position,actor.inventory,
+        landmarkId=>this.bus.emit('landmarkReached',{landmarkId})
+      ),
       onPoiLooted: (poiId: 'destrocos_radio' | 'boia_vermelha') => {
         if (poiId === 'destrocos_radio') this.wreckLooted = true;
         if (poiId === 'boia_vermelha') {
@@ -1333,7 +1425,7 @@ export class Game {
           peer.acknowledgeExplore(req.seq, cached.ok, cached.reason, req.actionId);
           continue;
         }
-        if (!remote) {
+        if (!remote || this.guestDowned) {
           peer.acknowledgeExplore(req.seq, false, 'Posição do jogador indisponível.', req.actionId);
           continue;
         }
@@ -1358,12 +1450,64 @@ export class Game {
     );
   }
 
+  private interactCoop(peer:PresenceSession){
+    if(peer.host?this.hostDowned:this.guestDowned)return;
+    if(this.rowing||this.helmKey){this.rowing=false;this.helmKey=null;this.resetMenuInput();return;}
+    const p=this.player.position, partner=peer.remotePose;
+    const downed=peer.host?this.guestDowned:this.hostDowned;
+    if(downed&&partner&&Math.hypot(partner.x-p.x,partner.z-p.z)<=REVIVE_RANGE){
+      if(!peer.host){peer.requestCombat({kind:'revive'});return;}
+      const res=executeCombatAction(this.buildCombatWorld(),this.hostCombatActor(),{kind:'revive'},partner,true);
+      if(res.revivedPartner){this.guestDowned=false;this.guestHp=45;this.hud.pushToast('Você resgatou o parceiro!','success');}
+      return;
+    }
+    const site=this.nearbySite();
+    if(site)return this.exploreAction({kind:'lighthouse',siteId:site.id});
+    const point=this.greenCampaign.nearby(this.greenTarget(),p);
+    if(point)return this.exploreAction({kind:'green',point:point.id});
+    if(this.tryBoardRaft()||this.useStair())return;
+    if(this.player.underwater){
+      const node=this.dive.nearest(p.x,p.y,p.z);
+      if(node)return this.exploreAction({kind:'collectDive',nodeId:node.id});
+    }
+    for(const poi of this.sector.pois){
+      if(!poi.looted&&Math.hypot(poi.x-p.x,poi.z-p.z)<=5.2)return this.exploreAction({kind:'lootPoi',poiId:poi.id});
+    }
+    const resource=this.chunks.nearestResource(p.x,p.z,p.y);
+    if(resource)return this.exploreAction({kind:'harvestIsland',resourceId:resource.id});
+    const loot=this.fauna.nearestLoot(p);
+    if(loot){
+      if(!peer.host){peer.requestCombat({kind:'claimLoot',lootId:loot.id});return;}
+      const res=executeCombatAction(this.buildCombatWorld(),this.hostCombatActor(),{kind:'claimLoot',lootId:loot.id});
+      if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');
+      else{this.sfx.playPickup();this.hud.pushToast('Coletado +'+loot.count+' Carne crua','success');}
+      return;
+    }
+    if(peer.host){
+      const door=this.getNearbyDoor();
+      if(door){door.active=!door.active;this.raftRenderer.syncDynamicModule(door);return;}
+    }
+    const mod=this.findNearestModule(2.6);
+    if(mod?.kind==='bau'){
+      if(!this.peerInventoryReady){this.hud.pushToast('Aguarde a sincronização da economia.','info');return;}
+      this.activeChestId=mod.id;
+      this.openPanel('bau');
+      return;
+    }
+    if(mod&&(mod.kind==='purificador'||mod.kind==='radio'||mod.kind==='cama')&&this.isOnDeck()){
+      return this.exploreAction({kind:'station',station:mod.kind});
+    }
+    this.collectPeerNearby();
+  }
+
   private handleInteract(): void {
-    if(this.peerSession){if(this.rowing||this.helmKey){this.rowing=false;this.helmKey=null;this.resetMenuInput();return;}if(this.tryBoardRaft())return;if(this.useStair())return;const partnerDowned=this.peerSession.host?this.guestDowned:this.hostDowned;const partnerPos=this.peerSession.remotePose;if(partnerDowned&&partnerPos&&Math.hypot(partnerPos.x-this.player.position.x,partnerPos.z-this.player.position.z)<=REVIVE_RANGE){if(!this.peerSession.host){this.peerSession.requestCombat({kind:'revive'});return;}const res=executeCombatAction(this.buildCombatWorld(),this.hostCombatActor(),{kind:'revive'},partnerPos,true);if(res.revivedPartner){this.guestDowned=false;this.guestHp=45;this.hud.pushToast('Você resgatou o parceiro!','success');}return;}if(this.player.underwater){const p=this.player.position,node=this.dive.nearest(p.x,p.y,p.z);if(node){if(!this.peerSession.host){this.peerSession.requestExplore({kind:'collectDive',nodeId:node.id});return;}const res=executeExploreAction(this.buildExploreWorld(),{owner:'host',position:{x:p.x,y:p.y,z:p.z},inventory:this.inventory},{kind:'collectDive',nodeId:node.id});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else this.sfx.playPickup();return;}}for(const poi of this.sector.pois){if(!poi.looted&&Math.hypot(poi.x-this.player.position.x,poi.z-this.player.position.z)<=5.2){if(!this.peerSession.host){this.peerSession.requestExplore({kind:'lootPoi',poiId:poi.id as 'destrocos_radio'|'boia_vermelha'});return;}const res=executeExploreAction(this.buildExploreWorld(),{owner:'host',position:{x:this.player.position.x,y:this.player.position.y,z:this.player.position.z},inventory:this.inventory},{kind:'lootPoi',poiId:poi.id as 'destrocos_radio'|'boia_vermelha'});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else this.sfx.playPickup();return;}}const resNode=this.chunks.nearestResource(this.player.position.x,this.player.position.z,this.player.position.y);if(resNode){if(!this.peerSession.host){this.peerSession.requestExplore({kind:'harvestIsland',resourceId:resNode.id});return;}const res=executeExploreAction(this.buildExploreWorld(),{owner:'host',position:{x:this.player.position.x,y:this.player.position.y,z:this.player.position.z},inventory:this.inventory},{kind:'harvestIsland',resourceId:resNode.id});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else this.sfx.playPickup();return;}const loot=this.fauna.nearestLoot(this.player.position);if(loot){if(!this.peerSession.host){this.peerSession.requestCombat({kind:'claimLoot',lootId:loot.id});return;}const res=executeCombatAction(this.buildCombatWorld(),this.hostCombatActor(),{kind:'claimLoot',lootId:loot.id});if(!res.ok&&res.reason)this.hud.pushToast(res.reason,'warn');else{this.sfx.playPickup();this.hud.pushToast(`Coletado +${loot.count} Carne crua`,'success');}return;}if(this.peerSession.host){const door=this.getNearbyDoor();if(door){door.active=!door.active;this.raftRenderer.syncDynamicModule(door);return;}}const nearChest=this.findNearestModule(2.6);if(nearChest?.kind==='bau'){if(!this.peerInventoryReady){this.hud.pushToast('Aguarde a sincronização da economia.','info');return;}this.activeChestId=nearChest.id;this.openPanel('bau');return;}this.collectPeerNearby();return;}
+    if(this.peerSession)return this.interactCoop(this.peerSession);
     if(this.helmKey||this.rowing){this.helmKey=null;this.rowing=false;this.resetMenuInput();this.hud.pushToast('Navegação liberada.','info');return;}
     if(this.tryBoardRaft())return;
     const door=this.getNearbyDoor();if(door){door.active=!door.active;this.raftRenderer.syncDynamicModule(door);this.hud.pushToast(door.active?'Porta aberta.':'Porta fechada.','info');return;}
     if(this.useStair())return;
+    const site=this.nearbySite();
+    if(site){this.exploreAction({kind:'lighthouse',siteId:site.id});return;}
     if(this.interactGreen())return;
     if(this.player.underwater){
       const p=this.player.position,node=this.dive.nearest(p.x,p.y,p.z);
@@ -1551,7 +1695,7 @@ export class Game {
     for(const f of this.sector.flotsam){const dist=Math.hypot(f.x-p.x,f.z-p.z);if(dist<d){d=dist;best=f;}}
     if(!best){this.hud.pushToast('Nenhum detrito ao alcance.','info');return;}
     if(!peer.host){this.requestPeerEconomy({action:'collect',id:best.id});return;}
-    if(collectShared(this.sector,this.inventory,best.id,p.x,p.z)){this.sfx.playPickup();this.hud.pushToast('Recurso recolhido.','success');this.updateHud();}
+    if(collectShared(this.sector,this.inventory,best.id,p.x,p.z)){this.buildExploreWorld().onLootCollected(best.loot,'flotsam');this.sfx.playPickup();this.hud.pushToast('Recurso recolhido.','success');this.updateHud();}
     else this.hud.pushToast('Mochila cheia ou recurso indisponível.','warn');
   }
 
@@ -1641,8 +1785,8 @@ export class Game {
     if (placedOk) {
       this.inventory.consumeItems(recipe.ingredients);
       this.raftRenderer.syncWithGrid(this.raftGrid);
-      if(!this.peerSession){this.quests.syncFoundationCount(this.raftGrid.foundations.size);
-      this.bus.emit('structurePlaced', { kind, gx: target.gx, gz: target.gz });}
+      this.quests.syncFoundationCount(this.raftGrid.foundations.size);
+      this.bus.emit('structurePlaced', { kind, gx: target.gx, gz: target.gz });
       this.sfx.playBuild();
       if (kind === 'borda_reforcada') this.hud.pushToast('Borda reforçada instalada: 220/220 HP.', 'success');
       else if(kind==='ancora')this.hud.pushToast('Âncora instalada! Pressione H ou toque em Âncora para lançá-la.', 'success');
@@ -1820,6 +1964,14 @@ export class Game {
     return 1;
   }
 
+  private recordSharedCraft(id:string){
+    const recipe=RECIPES.find(r=>r.id===id);
+    if(!recipe?.outputItemId)return;
+    const count=recipe.outputCount??1;
+    this.bus.emit('crafted',{recipeId:id,itemId:recipe.outputItemId,count});
+    if(recipe.outputItemId==='agua_pura')this.bus.emit('waterPurified',{count});
+  }
+
   private buildPanelContext(): PanelContext {
     const peer = this.peerSession;
     const activeChest = this.getActiveChestView();
@@ -1857,6 +2009,7 @@ export class Game {
             return;
           }
           if (craftShared(this.inventory, recipe.id, this.raftGrid, this.useChestsForCraft)) {
+            this.recordSharedCraft(recipe.id);
             this.sfx.playBuild();
             this.modals.refreshIfOpen(this.buildPanelContext());
             this.updateHud();
@@ -2426,7 +2579,7 @@ export class Game {
       compassText = `${nextPoi.id === 'destrocos_radio' ? 'Destroços Rádio' : 'Boia Vermelha'} (${dist} m)`;
     }
 
-    const radar=this.isOnDeck()&&[...this.raftGrid.modules.values()].some(m=>m.kind==='radar'&&m.active);
+    const radar=this.quests.unlocks.has('radar_portátil')||this.isOnDeck()&&[...this.raftGrid.modules.values()].some(m=>m.kind==='radar'&&m.active);
     if(radar&&this.clock.elapsedSeconds>=this.radarTimer){this.radarTarget=radarIsland(this.seed,this.player.position.x,this.player.position.z,320,this.archipelago);this.radarTimer=this.clock.elapsedSeconds+1;}
     const island=(radar?this.radarTarget:null)??this.chunks.nearestIsland(this.player.position.x,this.player.position.z);
     if(island){
@@ -2449,13 +2602,21 @@ export class Game {
     compassText+=' · Proa '+cardinal(hd)+' '+Math.round(hd)+'°';
 
     let peerCompass = this.peerSession ? this.peerSession.status : compassText;
+    if(this.peerSession){
+      if(this.isOnDeck())peerCompass+=' · Proa '+cardinal(hd)+' '+Math.round(hd)+'°';
+      const target=this.greenCampaign.target(this.greenTarget());
+      if(target)peerCompass+=' · '+target.label+' '+Math.round(Math.hypot(target.x-this.player.position.x,target.z-this.player.position.z))+' m '+cardinal(bearing(target.x-this.player.position.x,target.z-this.player.position.z));
+      else if(this.quests.states.get('M06')?.status==='ACTIVE')peerCompass+=' · Ancore na primeira ilha';
+    }
     if (this.peerSession?.remotePose) {
       const rp = this.peerSession.remotePose;
       const pDist = Math.round(Math.hypot(rp.x - this.player.position.x, rp.z - this.player.position.z));
       const pDir = cardinal(bearing(rp.x - this.player.position.x, rp.z - this.player.position.z));
       peerCompass += ` · Parceiro ${pDist} m ${pDir}`;
     }
+    const site=currentSite(this.route,this.quests);
     this.hud.update({
+      routeHint:site?routeHint(site,this.player.position,this.quests.unlocks.has('bússola_de_precisão')):undefined,
       survival: this.survival,
       inventory: this.inventory,
       quests: this.quests,
@@ -2464,7 +2625,7 @@ export class Game {
       dayCount: this.clock.dayCount,
       weather: this.weather.weather,
       compassText: peerCompass,
-      minimap:this.hud.isMinimapVisible()?minimapSvg(this.seed,this.discovery,this.player.position.x,this.player.position.z,this.raftRenderer.x,this.raftRenderer.z,this.player.yaw,radar,this.peerSession?.remotePose??null,[...this.mapMarkers.values()],this.archipelago):'',
+      minimap:this.hud.isMinimapVisible()?minimapSvg(this.seed,this.discovery,this.player.position.x,this.player.position.z,this.raftRenderer.x,this.raftRenderer.z,this.player.yaw,radar,this.peerSession?.remotePose??null,[...this.mapMarkers.values()],this.archipelago,site):'',
       promptText: prompt,
       buildModeLabel: this.buildRecipe ? this.buildRecipe.name : null,
       saveStatus: this.saveStatus,
@@ -2481,18 +2642,31 @@ export class Game {
       if (partnerDowned && partnerPos && Math.hypot(partnerPos.x - this.player.position.x, partnerPos.z - this.player.position.z) <= REVIVE_RANGE) {
         return '[E/Ação] Resgatar parceiro';
       }
+      if(this.rowing||this.helmKey)return 'W/S avançar e recuar · A/D virar · [E/Ação] sair';
+      const point=this.nearbySite();
+      if(point)return '[E/Ação] '+point.action;
+      const green=this.greenCampaign.nearby(this.greenTarget(),this.player.position);
+      if(green)return '[E/Ação] '+green.label;
       if(this.fauna.nearestLoot(this.player.position))return '[E/Ação] Recolher carne da caça';
       if(this.player.underwater){const p=this.player.position,dn=this.dive.nearest(p.x,p.y,p.z);if(dn)return '[E/Ação] '+dn.label;}
       const rNode=this.chunks.nearestResource(this.player.position.x,this.player.position.z,this.player.position.y);
       if(rNode)return '[E/Ação] '+rNode.label;
       if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
-      if(this.findNearestModule(2.6)?.kind==='bau')return '[E/Ação] Abrir baú compartilhado';
+      const nearby=this.findNearestModule(2.6);
+      if(nearby?.kind==='bau')return '[E/Ação] Abrir baú compartilhado';
+      if(this.isOnDeck()){
+        if(nearby?.kind==='purificador')return '[E/Ação] Purificar água';
+        if(nearby?.kind==='radio')return '[E/Ação] Sintonizar rádio';
+        if(nearby?.kind==='cama')return '[E/Ação] Descansar';
+      }
       return this.peerSession.host?'P2P · E: coletar/baú · Click: lança/isca · I: mochila · B: construir':'P2P · E: coletar/baú · Click: lança/isca · I: mochila · B: construir';
     }
     if(this.rowing||this.helmKey)return this.raftGrid.isAnchorDropped()?'Âncora baixada — [H] recolher · [E/Ação] sair':(this.rowing?'Remo':this.raftGrid.modules.get(this.helmKey??'')?.kind==='motor'?'Motor':'Leme')+' · W/S avançar/recuar · A/D virar · [E/Ação] sair';
     if(this.canBoardRaft())return '[E/Ação] Subir na jangada';
     const door=this.getNearbyDoor();if(door)return door.active?'[E/Ação] Fechar porta':'[E/Ação] Abrir porta';
     if(!this.player.inWater){const p=this.player.position,local=this.raftRenderer.worldToLocalXZ(p.x,p.z,this.localQuery);if(nearbyStair(this.raftGrid,local.x,local.y))return p.y-this.raftRenderer.root.position.y>UPPER_Y-.5?'[E/Ação] Descer ao convés':'[E/Ação] Subir ao segundo andar';}
+    const site=this.nearbySite();
+    if(site)return '[E/Ação] '+site.action;
     const green=!this.player.inWater?this.greenCampaign.nearby(this.greenTarget(),this.player.position):null;if(green)return '[E/Ação] '+green.label;
     if (this.buildRecipe && !this.ghostTarget) return 'Aponte para o convés ou uma borda próxima (até 5,5 m).';
     if (this.buildRecipe && this.ghostTarget && !this.ghostTarget.valid) return this.ghostTarget.reason;

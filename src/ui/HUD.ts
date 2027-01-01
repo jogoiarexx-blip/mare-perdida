@@ -14,6 +14,7 @@ export interface HudSnapshot {
   dayCount: number;
   weather: string;
   compassText: string;
+  routeHint?:string;
   minimap?:string;
   promptText: string;
   buildModeLabel: string | null;
@@ -294,6 +295,7 @@ export class HUD {
       questHtml = `<div class="quest-title">Campanha concluída!</div>
         <div class="quest-obj">Explore o Mar dos Destroços ou complete secundárias no Diário [J].</div>`;
     }
+    if(snap.routeHint)questHtml+='<div class="route-hint">◆ '+snap.routeHint+'</div>';
     if (snap.sharkWarning) {
       questHtml += `<div style="margin-top:6px;color:#f87171;font-weight:700;">${gameIcon('tubarao')} ${snap.sharkWarning}</div>`;
     }

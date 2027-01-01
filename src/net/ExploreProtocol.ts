@@ -1,3 +1,4 @@
+import {isLighthouseId} from '../world/LighthouseRoute';
 import type { SerializedQuestEngine } from '../quests/QuestEngine';
 import { validDiveId } from '../world/DiveLayout';
 import { validResourceId } from '../world/IslandResources';
@@ -10,6 +11,9 @@ export interface MapMarker {
 }
 
 export type ExploreAction =
+  | { kind:'station'; station:'purificador'|'radio'|'cama' }
+  | { kind:'green'; point:'green_spring'|'green_bento'|'green_stock' }
+  | { kind:'lighthouse'; siteId:string }
   | { kind: 'harvestIsland'; resourceId: string }
   | { kind: 'collectDive'; nodeId: string }
   | { kind: 'lootPoi'; poiId: 'destrocos_radio' | 'boia_vermelha' }
@@ -54,6 +58,18 @@ export function readExplore(p: any): ExploreRequest | ExploreState | null {
     const c = p.command;
     let command: ExploreAction;
     switch (c.kind) {
+      case 'station':
+        if(!['purificador','radio','cama'].includes(c.station))return null;
+        command={kind:'station',station:c.station};
+        break;
+      case 'green':
+        if(!['green_spring','green_bento','green_stock'].includes(c.point))return null;
+        command={kind:'green',point:c.point};
+        break;
+      case 'lighthouse':
+        if(!isLighthouseId(c.siteId))return null;
+        command={kind:'lighthouse',siteId:c.siteId};
+        break;
       case 'harvestIsland':
         if (!validResourceId(c.resourceId)) return null;
         command = { kind: 'harvestIsland', resourceId: c.resourceId };

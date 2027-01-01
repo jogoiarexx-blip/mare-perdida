@@ -9,6 +9,8 @@ export interface ExploreWorldContext {
   dive: DiveWorld;
   sector: SectorManager;
   markers: Map<'host' | 'guest', MapMarker>;
+  interact?: (actor:ExploreActorContext,command:Extract<ExploreAction,{kind:'green'|'station'}>)=>ExploreResult;
+  visitLighthouse?: (actor:ExploreActorContext,siteId:string)=>ExploreResult;
   onPoiLooted?: (poiId: 'destrocos_radio' | 'boia_vermelha') => void;
   onLootCollected?: (items: ReadonlyArray<{ itemId: string; count: number }>, source: string) => void;
 }
@@ -39,6 +41,12 @@ export function executeExploreAction(
   actor: ExploreActorContext,
   cmd: ExploreAction
 ): ExploreResult {
+  if(cmd.kind==='station'||cmd.kind==='green'){
+    return world.interact?.(actor,cmd)??{ok:false,reason:'Interação indisponível.'};
+  }
+  if (cmd.kind === 'lighthouse') {
+    return world.visitLighthouse?.(actor,cmd.siteId)??{ok:false,reason:'Rota indisponível.'};
+  }
   if (cmd.kind === 'setMarker') {
     world.markers.set(actor.owner, { owner: actor.owner, x: cmd.x, z: cmd.z });
     return { ok: true };

@@ -101,9 +101,9 @@ describe('Diário',()=>{
     q.syncExistingProgress();bus.emit('waterPurified',{count:3});bus.emit('radioTuned',{frequency:'lia_ch1'});
     expect(q.getActiveMainQuest()?.def.id).toBe('M06');
   });
-  it('conclui as 22 missões por eventos, restaurando a cada missão sem repetir prêmios',()=>{
+  it('conclui as 27 missões por eventos, restaurando a cada missão sem repetir prêmios',()=>{
     const bus=new EventBus();let q=new QuestEngine(bus,undefined,true);
-    expect(q.getAllQuests()).toHaveLength(22);
+    expect(q.getAllQuests()).toHaveLength(27);
     for(const {def} of q.getAllQuests()){
       expect(q.states.get(def.id)?.status,def.id).not.toBe('LOCKED');
       for(const {kind,target,count} of def.objectives){

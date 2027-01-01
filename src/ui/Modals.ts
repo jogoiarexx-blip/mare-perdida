@@ -533,7 +533,7 @@ export class Modals {
   private renderJournalTab(body: Element, ctx: PanelContext): void {
     const list = ctx.quests.getAllQuests();
     const priority=(status:string)=>status==='ACTIVE'?0:status==='LOCKED'?1:2;
-    list.sort((a,b)=>priority(a.state.status)-priority(b.state.status)||Number(b.def.type==='main')-Number(a.def.type==='main'));
+    list.sort((a,b)=>priority(a.state.status)-priority(b.state.status)||Number(b.def.type==='main')-Number(a.def.type==='main')||Number(b.def.id.startsWith('F'))-Number(a.def.id.startsWith('F')));
     body.innerHTML = `
       <div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:12px;font-size:0.9em;">
         <span>${gameIcon('xp')} XP: <strong>${ctx.quests.xp}</strong></span>
@@ -560,7 +560,7 @@ export class Modals {
           return `
             <div class="recipe-row expedition" data-route="${def.type}" style="align-items:flex-start;">
               <div>
-                <div><strong>${def.id} — ${def.title}</strong> <span style="font-size:0.8em;color:var(--muted);">[${def.type === 'main' ? 'Principal' : 'Secundária'}]</span></div>
+                <div><strong>${def.id} — ${def.title}</strong> <span style="font-size:0.8em;color:var(--muted);">[${def.type === 'main' ? 'Principal' : def.id.startsWith('F')?'◆ Rota do Farol':'Secundária'}]</span></div>
                 <div style="font-size:0.84em;margin:3px 0;">${def.summary}</div>
                 <div class="objective-list">${objs}</div>
                 <div class="quest-prize">${state.status==='LOCKED'?'Após '+def.requires.join(', ')+' · ':''}${state.rewardClaimed?'Recebido':'Recompensa'} · ${prize}</div>

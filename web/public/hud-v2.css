@@ -216,3 +216,4 @@
  #hud-dialogue{max-width:calc(100vw - 265px);left:53%;bottom:65px;padding:10px}
  #hud-performance{font-size:.68em;max-height:110px;overflow:hidden}
 }
+#hud-quest .route-hint{border-top:1px solid #e8bc694d;margin-top:6px;padding-top:5px;font-size:.9em;font-weight:700;color:#ffdb80;line-height:1.35}

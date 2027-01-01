@@ -1,5 +1,5 @@
 import type { EventBus } from '../core/EventBus';
-import { EXPEDITIONS, CHAPTER_1_QUESTS, CHAPTER_2_QUESTS, DIVE_QUESTS, type QuestDef, type QuestStatus } from '../data/quests';
+import { LIGHTHOUSE_QUESTS, EXPEDITIONS, CHAPTER_1_QUESTS, CHAPTER_2_QUESTS, DIVE_QUESTS, type QuestDef, type QuestStatus } from '../data/quests';
 
 export interface QuestRuntimeState {
   status: QuestStatus;
@@ -41,7 +41,7 @@ export class QuestEngine {
 
   constructor(
     private readonly bus: EventBus,
-    private readonly defs: QuestDef[] = [...CHAPTER_1_QUESTS,...CHAPTER_2_QUESTS,...DIVE_QUESTS],
+    private readonly defs: QuestDef[] = [...CHAPTER_1_QUESTS,...CHAPTER_2_QUESTS,...DIVE_QUESTS,...LIGHTHOUSE_QUESTS],
     archipelago=false
   ) {
     if(archipelago)this.defs=[...this.defs,...EXPEDITIONS];

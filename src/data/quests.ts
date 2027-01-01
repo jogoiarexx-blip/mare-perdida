@@ -328,3 +328,55 @@ export const CHAPTER_2_QUESTS:QuestDef[]=[
   rewards:{xp:95,credits:35},checkpoint:true,failPolicy:'Bento permanece na ilha. Se a mochila estiver cheia, o caixote continuará disponível.',
   dialogueOnComplete:{speaker:'Bento',lines:['Essas sementes são o começo de uma nova colheita.','Ainda há trilhas e um farol abandonado para investigar.']}}
 ];
+
+// Os alvos são identificadores estáveis de mundo. A posição depende apenas da seed e da versão das ilhas.
+export const LIGHTHOUSE_QUESTS: QuestDef[] = [
+  {
+    id:'F01', chapter:2, type:'side', title:'A mala da faroleira', requires:[],
+    summary:'Siga o losango dourado até a praia da primeira ilha. Procure a mala laranja de Iara.',
+    objectives:[{id:'case',kind:'landmark',target:'farol_mala',description:'Abrir a mala na praia',count:1,scope:'world'}],
+    rewards:{xp:35,credits:10,unlocks:['nado_de_corrente']}, checkpoint:true,
+    failPolicy:'A mala fica na praia até ser aberta.',
+    dialogueOnComplete:{speaker:'Iara · fita 1',lines:['Deixei meu guia de correntes na mala. Agora você nada 20% mais rápido.',
+      'O barco virou perto daqui. Mergulhe sob o losango e recupere a segunda fita no fundo do mar.']}
+  },
+  {
+    id:'F02', chapter:2, type:'side', title:'A voz sob as ondas', requires:['F01'],
+    summary:'Mergulhe na costa da primeira ilha. A fita está no gravador submerso. Volte à superfície para respirar.',
+    objectives:[{id:'tape',kind:'landmark',target:'farol_fita',description:'Recuperar a fita no fundo do mar',count:1,scope:'world'}],
+    rewards:{xp:55,credits:15,unlocks:['remo_de_travessia']}, checkpoint:true,
+    failPolicy:'Se o ar acabar, retorne ao marcador depois de respirar.',
+    dialogueOnComplete:{speaker:'Iara · fita 2',lines:['Dê remadas mais longas entre as ondas. Você ganhou 25% de velocidade com o remo.',
+      'Na ilha seguinte há uma antena quebrada. Leve 2 sucatas para refazer os contatos.']}
+  },
+  {
+    id:'F03', chapter:2, type:'side', title:'Frequência fantasma', requires:['F02'],
+    summary:'Leve 2 sucatas até a antena na próxima ilha. Procure nos caixotes ou em destroços submersos.',
+    objectives:[{id:'antenna',kind:'landmark',target:'farol_antena',description:'Reparar a antena com 2 sucatas',count:1,scope:'world'}],
+    rewards:{xp:70,credits:25,unlocks:['bússola_de_precisão']}, checkpoint:true,
+    failPolicy:'O reparo só consome os materiais quando você tiver os dois.',
+    dialogueOnComplete:{speaker:'Iara · rádio',lines:['Estou ouvindo vocês! Ajustei a bússola para mostrar o rumo exato em graus.',
+      'Ainda ouço dois ecos. Faça uma leitura em cada lado da ilha marcada para localizar o farol.']}
+  },
+  {
+    id:'F04', chapter:2, type:'side', title:'Dois ecos', requires:['F03'],
+    summary:'Calibre primeiro a estação leste e depois a oeste, na mesma ilha. A dupla pode se dividir entre as estações.',
+    objectives:[
+      {id:'east',kind:'landmark',target:'farol_leste',description:'Medir o sinal a leste',count:1,scope:'world'},
+      {id:'west',kind:'landmark',target:'farol_oeste',description:'Medir o sinal a oeste',count:1,scope:'world'}
+    ],
+    rewards:{xp:90,credits:35,unlocks:['radar_portátil']}, checkpoint:true,
+    failPolicy:'A primeira leitura fica registrada no diário.',
+    dialogueOnComplete:{speaker:'Iara · rádio',lines:['O radar portátil já mostra ilhas no minimapa, até fora da jangada.',
+      'Encontrei a torre! Traga 3 pedras e 1 madeira para firmar a base e reacenda a luz.']}
+  },
+  {
+    id:'F05', chapter:2, type:'side', title:'Uma luz para voltar', requires:['F04'],
+    summary:'Reforce a base do farol com 3 pedras e 1 madeira. Com a luz acesa, as rotas de vela e motor ficam 15% mais rápidas.',
+    objectives:[{id:'light',kind:'landmark',target:'farol_luz',description:'Acender o farol com 3 pedras e 1 madeira',count:1,scope:'world'}],
+    rewards:{xp:125,credits:60,unlocks:['rotas_do_farol'],reputation:{faction:'farol',delta:10}}, checkpoint:true,
+    failPolicy:'Reúna os materiais e volte até a torre.',
+    dialogueOnComplete:{speaker:'Iara · rádio',lines:['Daqui já vejo a luz riscando o mar. Vou avisar as outras jangadas.',
+      'Rota do Farol concluída. Com o leme e a vela ativa ou com o motor, você navega 15% mais rápido.']}
+  }
+];

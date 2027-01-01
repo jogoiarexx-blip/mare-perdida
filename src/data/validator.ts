@@ -1,7 +1,7 @@
 import { ITEMS } from './items';
 import { RECIPES } from './recipes';
-import { CHAPTER_1_QUESTS,CHAPTER_2_QUESTS,DIVE_QUESTS,EXPEDITIONS } from './quests';
-const ALL_QUESTS=[...CHAPTER_1_QUESTS,...CHAPTER_2_QUESTS,...DIVE_QUESTS,...EXPEDITIONS];
+import { CHAPTER_1_QUESTS,CHAPTER_2_QUESTS,DIVE_QUESTS,LIGHTHOUSE_QUESTS,EXPEDITIONS } from './quests';
+const ALL_QUESTS=[...CHAPTER_1_QUESTS,...CHAPTER_2_QUESTS,...DIVE_QUESTS,...LIGHTHOUSE_QUESTS,...EXPEDITIONS];
 
 export interface ValidationResult {
   valid: boolean;

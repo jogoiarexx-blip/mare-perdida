@@ -288,7 +288,10 @@ export class PeerLink {
         };
         const timeout = setTimeout(() => {
           finish();
-          reject(new Error('A preparação da rede demorou demais. Tente novamente.'));
+          // Com sinalização manual não haverá outra troca de candidatos.
+          // Se um STUN demorou, ainda podemos usar os caminhos já coletados.
+          if(this.peer.localDescription?.sdp.includes('a=candidate:'))resolve();
+          else reject(new Error('Nenhum caminho de rede encontrado. Verifique a conexão ou use TURN.'));
         }, 15000);
         this.gatherCancel = () => {
           finish();
@@ -300,6 +303,7 @@ export class PeerLink {
     }
     const signal = this.peer.localDescription?.toJSON();
     if (!signal?.sdp || this.closed) throw new Error('A conexão foi encerrada.');
+    if(!signal.sdp.includes('a=candidate:'))throw new Error('Nenhum caminho de rede disponível. Confira a rede e as opções TURN.');
     const code = JSON.stringify({ ...signal, version: 1 });
     if (code.length > MAX_SIGNAL_LENGTH) throw new Error('Convite grande demais. Tente outra rede.');
     return code;
